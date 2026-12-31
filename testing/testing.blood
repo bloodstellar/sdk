@@ -1,0 +1,393 @@
+namespace stellar.testing
+
+/// A network in memory where people and contracts have names. In arguments and answers,
+/// `"@anna"` stands for the address of whoever is called `anna`, and in arguments
+/// `"@anna.key"` for the public key of that person. People get an account with lumens when
+/// they are named for the first time.
+///
+/// Arguments and answers are JSON, as the `contract` program has them.
+pub struct Stage {
+  /// The network below, for whatever the functions here do not cover.
+  pub network: stellar.sandbox.Sandbox
+  /// Who agrees when a contract asks for permission: everyone, unless there is a list.
+  pub signers: Option<Vec<str>>
+  /// Who signs for contracts that are accounts and leave that to others: pairs of the contract
+  /// and the one who signs.
+  pub delegates: Vec<(str, str)>
+  /// What contracts said in the last call, each with the one who said it first.
+  pub events: Vec<str>
+  /// What contracts wrote with `stellar.sdk.log` in the last call, also if it was refused:
+  /// `@coin: there are 5`.
+  pub logs: Vec<str>
+  /// What the last call took, or putting the last file on the ledger.
+  pub cost: Cost
+  priv people: Vec<Person>
+  priv contracts: Vec<Contract>
+}
+
+/// Instructions of the host, and stroops with the prices of the public network.
+@derive(Copy, Eq, Show)
+pub struct Cost { pub instructions: u32, pub fee: i64 }
+
+fn cost_of(outcome: stellar.sandbox.Outcome) -> Cost { Cost { instructions: outcome.resources.instructions, fee: outcome.fee } }
+
+struct Person { name: str, key: stellar.tx.Key }
+
+struct Contract { name: str, address: stellar.xdr.ScAddress, interface: stellar.wasm.Interface }
+
+/// The test asks for something that is not there, or the contract is not well.
+@derive(Show)
+pub struct Problem { pub text: str }
+
+// who pays for the transactions, which a contract cannot mistake for anyone in the test
+const PAYER: str = "whoever pays"
+
+/// A new network with the newest version of the protocol.
+pub fn start() -> Stage needs { Ground } fails { Problem } { start_with(stellar.apply.NEWEST)? }
+
+/// A new network with version `version` of the protocol, 20 or later.
+pub fn start_with(version: u32) -> Stage needs { Ground } fails { Problem } {
+  let network = provide { Below } { stellar.sandbox.Sandbox.new(version) catch { why => fail Problem { text: why.text } } }
+  let t = Stage { network, signers: .None, delegates: [], events: [], logs: [], cost: Cost { instructions: 0, fee: 0 }, people: [], contracts: [] }
+  let _ = t.person(PAYER)?
+  t
+}
+
+/// Builds `package`, and makes a contract of it with the name `name`.
+pub fn Stage.deploy(mut t: Stage, name: str, package: str, args: str) needs { Ground } fails { Problem } {
+  t.deploy_file(name, Ground.build(package)?, args)?
+}
+
+/// Makes a contract of a file, in whatever language it was written.
+pub fn Stage.deploy_file(mut t: Stage, name: str, wasm: [u8], args: str) needs { Ground } fails { Problem } {
+  if t.is_known(name) { fail Problem { text: "the name $name is taken" } }
+  let interface = stellar.wasm.read_interface(wasm) catch { why => fail Problem { text: why.reason } }
+  let given: Vec<stellar.xdr.ScVal> = []
+  if interface.function("__constructor") is .Some(f) { given = t.read(args, f, interface.types)? }
+  let payer = t.person(PAYER)?
+  let address = provide { Below } {
+    try {
+      t.cost = cost_of(t.network.run(payer, .UploadContractWasm(wasm.to_vec()), [])?)
+      t.network.deploy(payer, wasm, given)?
+    } catch {
+      stellar.sandbox.Problem { text } => fail Problem { text },
+      stellar.sandbox.Refusal { error, seen, .. } => {
+        let why = if stellar.tx.hidden(seen) is .Some(h) { h.error } else { error }
+        fail Problem { text: "$name cannot start: ${short(stellar.values.explain_as(why, interface.types))}" }
+      },
+    }
+  }
+  t.contracts.push(Contract { name: name.clone(), address, interface })
+}
+
+/// Makes an asset of the network, whose contract gets the name `name`. The person `issuer` issues
+/// it, and is its administrator until someone else is. It can be frozen and taken back. An
+/// account can hold it after `trust`, and a contract always.
+pub fn Stage.deploy_asset(mut t: Stage, name: str, code: str, issuer: str) needs { Ground } fails { Problem } {
+  let key = t.person(issuer)?
+  let .Some(asset) = stellar.values.asset(code, key.id()) else { fail Problem { text: "an asset cannot be called `$code`: it takes 1 to 12 letters and digits" } }
+  let options = stellar.xdr.SetOptionsOp {
+    inflation_dest: .None,
+    clear_flags: .None,
+    set_flags: .Some(CAN_FREEZE | CAN_TAKE_BACK),
+    master_weight: .None,
+    low_threshold: .None,
+    med_threshold: .None,
+    high_threshold: .None,
+    home_domain: .None,
+    signer: .None,
+  }
+  provide { Below } { t.network.set_options(key, options) catch { why => fail Problem { text: why.text } } }
+  t.place_asset(name, asset)?
+}
+
+/// Gives lumens the name `name`, as the contract that they are too.
+pub fn Stage.deploy_lumens(mut t: Stage, name: str) needs { Ground } fails { Problem } { t.place_asset(name, .Native)? }
+
+// what an issuer can allow itself: flags of its account
+const CAN_FREEZE: u32 = 2
+const CAN_TAKE_BACK: u32 = 8
+
+fn Stage.place_asset(mut t: Stage, name: str, asset: stellar.xdr.Asset) needs { Ground } fails { Problem } {
+  if t.is_known(name) { fail Problem { text: "the name $name is taken" } }
+  let payer = t.person(PAYER)?
+  let address = provide { Below } {
+    t.network.deploy_asset(payer, asset) catch {
+      stellar.sandbox.Problem { text } => fail Problem { text },
+      stellar.sandbox.Refusal { .. } => fail Problem { text: "this asset has a contract already" },
+    }
+  }
+  t.contracts.push(Contract { name: name.clone(), address, interface: stellar.wasm.asset() })
+}
+
+/// Calls a function of a contract, and gives its answer.
+pub fn Stage.call(mut t: Stage, name: str, function: str, args: str) -> str needs { Ground } fails { Problem } {
+  match t.attempt(name, function, args)? {
+    .Ok(answer) => answer,
+    .Err(why) => fail Problem { text: "$function: $why" },
+  }
+}
+
+/// Calls a function of a contract that refuses, and gives the reason: the name of the error,
+/// or what the host has to say.
+pub fn Stage.refusal(mut t: Stage, name: str, function: str, args: str) -> str needs { Ground } fails { Problem } {
+  match t.attempt(name, function, args)? {
+    .Ok(answer) => fail Problem { text: "$function is not refused, and gives $answer" },
+    .Err(why) => why,
+  }
+}
+
+/// Lets some ledgers go by in which nothing happens.
+pub fn Stage.wait(mut t: Stage, ledgers: u32) needs { Ground } fails { Problem } {
+  provide { Below } { t.network.wait(ledgers) catch { why => fail Problem { text: why.text } } }
+}
+
+/// The number of the current ledger. Every call has a ledger of its own.
+pub fn Stage.sequence(t: Stage) -> u32 { t.network.sequence() }
+
+/// When the current ledger closed, in seconds since 1970. The next one closes five seconds
+/// later.
+pub fn Stage.time(t: Stage) -> u64 { t.network.time() }
+
+/// How many ledgers are left of a contract, and of the code that it runs.
+@derive(Copy, Eq, Show)
+pub struct Life { pub contract: u32, pub code: u32 }
+
+pub fn Stage.life(t: Stage, name: str) -> Life fails { Problem } {
+  let address = t.contract(name)?.address
+  let key: stellar.xdr.LedgerKey = .ContractData(stellar.xdr.LedgerKeyContractData { contract: address, key: .LedgerKeyContractInstance, durability: .Persistent })
+  let kept = t.network.ledger.read(key) catch { why => fail Problem { text: "$why" } }
+  if kept is .Some(entry) && entry.data is .ContractData(data) && data.val is .ContractInstance(instance) && instance.executable is .Wasm(hash) {
+    return Life { contract: t.left(key)? ?? 0, code: t.left(.ContractCode(stellar.xdr.LedgerKeyContractCode { hash }))? ?? 0 }
+  }
+  fail Problem { text: "$name does not run code of its own" }
+}
+
+/// Where a contract keeps something: in an entry of its own, or with the contract itself.
+@derive(Copy, Eq)
+pub enum Durability { Temporary, Persistent, Instance }
+
+/// What a contract keeps under `key`, if it is there and not archived. The key is JSON that
+/// says what everything is: `{"symbol":"Count"}` for an `Item`, and
+/// `{"vec":[{"symbol":"Balance"},{"address":"@anna"}]}` for one of a `Table`.
+pub fn Stage.kept(mut t: Stage, name: str, durability: Durability, key: str) -> Option<str> needs { Ground } fails { Problem } {
+  let (entry, inside) = t.key_of(name, durability, key)?
+  if t.left(entry)? is .None { return .None }
+  let found = t.network.ledger.read(entry) catch { why => fail Problem { text: "$why" } }
+  let .Some(held) = found else { return .None }
+  let .ContractData(data) = held.data else { return .None }
+  if durability != .Instance { return .Some(t.with_names(stellar.values.show(data.val))) }
+  let .ContractInstance(instance) = data.val else { return .None }
+  for kept in instance.storage ?? [] {
+    if stellar.values.order(kept.key, inside) is .Equal { return .Some(t.with_names(stellar.values.show(kept.val))) }
+  }
+  .None
+}
+
+/// How many ledgers are left of what a contract keeps under `key`, if it is there.
+pub fn Stage.life_of(mut t: Stage, name: str, durability: Durability, key: str) -> Option<u32> needs { Ground } fails { Problem } {
+  if t.kept(name, durability, key)? is .None { return .None }
+  t.left(t.key_of(name, durability, key)?.0)?
+}
+
+// the entry of the ledger that something is in, and its name there
+fn Stage.key_of(mut t: Stage, name: str, durability: Durability, key: str) -> (stellar.xdr.LedgerKey, stellar.xdr.ScVal) needs { Ground } fails { Problem } {
+  let contract = t.contract(name)?.address
+  for named in names_in(key)? { let _ = t.address(named)? }
+  let readable = placed(key, t.contracts)?
+  let inside = stellar.values.read(readable, .Val, []) catch { why => fail Problem { text: why.text } }
+  let entry = match durability {
+    .Temporary => stellar.xdr.LedgerKeyContractData { contract, key: inside.clone(), durability: .Temporary },
+    .Persistent => stellar.xdr.LedgerKeyContractData { contract, key: inside.clone(), durability: .Persistent },
+    .Instance => stellar.xdr.LedgerKeyContractData { contract, key: .LedgerKeyContractInstance, durability: .Persistent },
+  }
+  (.ContractData(entry), inside)
+}
+
+fn Stage.left(t: Stage, key: stellar.xdr.LedgerKey) -> Option<u32> fails { Problem } {
+  let until = t.network.lasts_until(key) catch { why => fail Problem { text: why.text } }
+  let now = t.network.sequence()
+  if until < now { .None } else { .Some(until - now) }
+}
+
+/// The address of a person or a contract, as text.
+pub fn Stage.address(mut t: Stage, name: str) -> str needs { Ground } fails { Problem } { stellar.values.show_address(t.address_of(name)?) }
+
+fn Stage.contract(t: Stage, name: str) -> Contract fails { Problem } {
+  let .Some(at) = t.contracts.find_index({ c => c.name == name }) else { fail Problem { text: "there is no contract $name" } }
+  t.contracts[at].clone()
+}
+
+fn Stage.address_of(mut t: Stage, name: str) -> stellar.xdr.ScAddress needs { Ground } fails { Problem } {
+  for c in t.contracts { if c.name == name { return c.address } }
+  t.person(name)?.address()
+}
+
+fn Stage.is_known(t: Stage, name: str) -> bool { t.contracts.any({ c => c.name == name }) || t.people.any({ p => p.name == name }) }
+
+fn Stage.person(mut t: Stage, name: str) -> stellar.tx.Key needs { Ground } fails { Problem } {
+  for p in t.people { if p.name == name { return p.key } }
+  let key = stellar.sandbox.person(name)
+  provide { Below } { t.network.fund(key) catch { why => fail Problem { text: why.text } } }
+  t.people.push(Person { name: name.clone(), key })
+  key
+}
+
+/// Calls a function of a contract, and gives its answer or why it is refused.
+pub fn Stage.attempt(mut t: Stage, name: str, function: str, args: str) -> Result<str, str> needs { Ground } fails { Problem } {
+  t.attempt_as(name, function, args) { _, _ => "" }?
+}
+
+/// The same, where contracts can be asked for their permission too. `sign` gets the name of
+/// the contract and the hash to be signed, and gives what `check_auth` of that contract
+/// takes as its second argument, or an empty text if it does not agree.
+pub fn Stage.attempt_as(
+  mut t: Stage,
+  name: str,
+  function: str,
+  args: str,
+  sign: (str, [u8; 32]) -> str,
+) -> Result<str, str> needs { Ground } fails { Problem } {
+  let contract = t.contract(name)?
+  let address = contract.address
+  let interface = contract.interface
+  let .Some(f) = interface.function(function) else { fail Problem { text: "$name has no function $function" } }
+  let given = t.read(args, f, interface.types)?
+  let payer = t.person(PAYER)?
+  let delegates: Vec<(str, stellar.xdr.ScAddress)> = []
+  for (whose, who) in t.delegates.clone() { delegates.push((t.address(whose)?, t.address_of(who)?)) }
+  let signers = [p.key for p in t.people if t.signers is .None || (t.signers ?? []).contains(p.name)]
+  let contracts = t.contracts.clone()
+  t.events = []
+  t.logs = []
+  let call: stellar.xdr.HostFunction = .InvokeContract(stellar.xdr.InvokeContractArgs { contract_address: address, function_name: std.bytes.of_str(function), args: given })
+  let trouble: Option<str> = .None
+  let outcome = provide { Below } {
+    t.network.run_as(payer, call, { who => delegates_of(who, delegates) }) { who, hash =>
+      try { signature_of(who, hash, signers, contracts, delegates, sign)? } catch {
+        why => {
+          trouble = .Some(why.text)
+          .None
+        },
+      }
+    } catch {
+      stellar.sandbox.Problem { text } => return .Err(t.with_names(trouble ?? text)),
+      stellar.sandbox.Refusal { error, seen, .. } => {
+        t.logs = t.read_logs(seen)
+        if stellar.tx.hidden(seen) is .Some(h) && h.who is .Some(who) { return .Err(t.with_names(disagreed(who, h.error, contracts))) }
+        return .Err(short(stellar.values.explain_as(error, interface.types)))
+      },
+    }
+  }
+  t.events = [t.with_names(told(event)) for event in outcome.events]
+  t.logs = t.read_logs(outcome.seen)
+  t.cost = cost_of(outcome)
+  let type: stellar.xdr.ScSpecTypeDef = if f.outputs.is_empty() { .Void } else { f.outputs[0].clone() }
+  .Ok(t.with_names(stellar.values.show_as(outcome.value, type, interface.types)))
+}
+
+fn Stage.read_logs(t: Stage, seen: Vec<stellar.xdr.DiagnosticEvent>) -> Vec<str> {
+  let out: Vec<str> = []
+  for line in stellar.tx.logs(seen) {
+    let words: Vec<str> = [line.text.clone()]
+    for value in line.values { words.push(stellar.values.show(value)) }
+    let from = if line.who is .Some(who) { stellar.values.show_address(who) } else { "the network" }
+    out.push(t.with_names("$from: ${std.text.join(words, " ")}"))
+  }
+  out
+}
+
+fn disagreed(who: stellar.xdr.ScAddress, error: stellar.xdr.ScError, contracts: Vec<Contract>) -> str {
+  let address = stellar.values.show_address(who)
+  let types: Vec<stellar.xdr.ScSpecEntry> = []
+  for c in contracts { if stellar.values.show_address(c.address) == address { types = c.interface.types.clone() } }
+  "$address does not agree: ${short(stellar.values.explain_as(error, types))}"
+}
+
+// `Error.NotEnough, error 2 of the contract: ...` is `Error.NotEnough`
+fn short(why: str) -> str {
+  let end = why.find(", error ") ?? return why.clone()
+  why[..end].clone()
+}
+
+fn told(event: stellar.xdr.ContractEvent) -> str {
+  let .V0(body) = event.body
+  let from = if event.contract_id is .Some(id) { "\"${stellar.values.show_address(.Contract(id))}\"" } else { "\"the network\"" }
+  "$from [${std.text.join([stellar.values.show(topic) for topic in body.topics], ",")}] ${stellar.values.show(body.data)}"
+}
+
+fn delegates_of(who: stellar.xdr.ScAddress, delegates: Vec<(str, stellar.xdr.ScAddress)>) -> Vec<stellar.xdr.ScAddress> {
+  let whose = stellar.values.show_address(who)
+  [d.1 for d in delegates if d.0 == whose]
+}
+
+// what someone signs who is asked for permission, if they agree
+fn signature_of(
+  who: stellar.xdr.ScAddress,
+  hash: [u8; 32],
+  signers: Vec<stellar.tx.Key>,
+  contracts: Vec<Contract>,
+  delegates: Vec<(str, stellar.xdr.ScAddress)>,
+  sign: (str, [u8; 32]) -> str,
+) -> Option<stellar.xdr.ScVal> fails { Problem } {
+  if who is .Account(id) {
+    let key = signers.find({ k => k.id() == id })
+    return if key is .Some(k) { .Some(k.vouch(hash)) } else { .None }
+  }
+  let asked = stellar.values.show_address(who)
+  let at = contracts.find_index({ c => stellar.values.show_address(c.address) == asked }) ?? return .None
+  let c = contracts[at].clone()
+  let json = sign(c.name, hash)
+  if json.is_empty() { return if delegates_of(who, delegates).is_empty() { .None } else { .Some(.Void) } }
+  let .Some(f) = c.interface.function("__check_auth") else { fail Problem { text: "${c.name} is no account: it has no `check_auth`" } }
+  let readable = placed(json, contracts)?
+  .Some(stellar.values.read(readable, f.inputs[1].type_, c.interface.types) catch { why => fail Problem { text: why.text } })
+}
+
+// the arguments of a function, where everyone who is named has an account
+fn Stage.read(mut t: Stage, args: str, f: stellar.xdr.ScSpecFunctionV0, types: Vec<stellar.xdr.ScSpecEntry>) -> Vec<stellar.xdr.ScVal> needs { Ground } fails { Problem } {
+  for name in names_in(args)? { if !name.ends_with(KEY) { let _ = t.address(name)? } }
+  let readable = placed(args, t.contracts)?
+  stellar.values.read_args(readable, f, types) catch { why => fail Problem { text: why.text } }
+}
+
+const KEY: str = ".key"
+
+fn names_in(json: str) -> Vec<str> fails { Problem } {
+  let out: Vec<str> = []
+  for part in json.split("\"@")[1..] {
+    let end = part.find("\"") ?? fail Problem { text: "a name in $json has no end" }
+    out.push(part[..end].clone())
+  }
+  out
+}
+
+// `json` with addresses and keys in the place of names
+fn placed(json: str, contracts: Vec<Contract>) -> str fails { Problem } {
+  let out = json.clone()
+  for name in names_in(json)? {
+    let known = contracts.find_index({ c => c.name == name })
+    let stands_for = if known is .Some(i) {
+      stellar.values.show_address(contracts[i].address)
+    } else if name.ends_with(KEY) {
+      key(name[..name.len() - KEY.len()])
+    } else {
+      stellar.values.show_address(stellar.sandbox.person(name).address())
+    }
+    out = out.replace("\"@$name\"", "\"$stands_for\"")
+  }
+  out
+}
+
+/// The public key of someone, in hexadecimal digits.
+pub fn key(name: str) -> str { std.enc.hex_str(stellar.sandbox.person(name).public()) }
+
+/// What someone signs with their key, in hexadecimal digits, for `Stage.attempt_as`.
+pub fn sign(name: str, hash: [u8; 32]) -> str { std.enc.hex_str(std.crypto.ed25519_sign_bytes(stellar.sandbox.person(name).secret, hash)) }
+
+fn Stage.with_names(t: Stage, text: str) -> str {
+  let out = text.clone()
+  for c in t.contracts { out = out.replace(stellar.values.show_address(c.address), "@${c.name}") }
+  for p in t.people { out = out.replace(stellar.values.show_address(p.key.address()), "@${p.name}") }
+  out
+}

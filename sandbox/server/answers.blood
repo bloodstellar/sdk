@@ -1,0 +1,222 @@
+namespace stellar.sandbox.server
+
+// the codes that all servers of this kind have for what is wrong with a question
+const NO_JSON: i64 = -32700
+const NO_QUESTION: i64 = -32600
+const NO_METHOD: i64 = -32601
+const NO_SENSE: i64 = -32602
+
+struct Refused { code: i64, why: str }
+
+fn senseless(why: str) -> Refused { Refused { code: NO_SENSE, why: why.clone() } }
+
+/// Answers a question in JSON-RPC, or a list of them.
+fn Desk.answer(mut d: Desk, question: str) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } {
+  let asked = std.json.Value.parse(question) catch { why => return refused("null", Refused { code: NO_JSON, why: "the question is no JSON from byte ${why.at} on" }) }
+  if !(asked is .List { .. }) { return d.answer_one(asked) }
+  let answers: Vec<str> = []
+  for i in 0..asked.len() { answers.push(d.answer_one(asked.at(i) ?? .Null)) }
+  list(answers)
+}
+
+fn Desk.answer_one(mut d: Desk, asked: std.json.Value) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } {
+  let id = (asked.get("id") ?? .Null).encode()
+  try {
+    let method = (asked.get("method") ?? .Null).as_str() ?? fail Refused { code: NO_QUESTION, why: "`method` is missing" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{${d.look_up(method, asked.get("params") ?? .Null)?}}}"
+  } catch {
+    why => refused(id, why),
+  }
+}
+
+fn refused(id: str, why: Refused) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":${why.code},\"message\":${quoted(why.why)}}}" }
+
+fn quoted(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
+
+fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+fn Desk.look_up(mut d: Desk, method: str, params: std.json.Value) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Refused } {
+  if text_in(params, "xdrFormat")? is .Some(format) && format != "base64" { fail senseless("only the format `base64` is known here, not `$format`") }
+  try {
+    match method {
+      "getHealth" => "\"status\":\"healthy\",${d.window()},\"ledgerRetentionWindow\":${d.s.sequence() - d.oldest.ledger + 1}",
+      "getNetwork" => "\"friendbotUrl\":${quoted(d.faucet)},\"passphrase\":${quoted(stellar.sandbox.PASSPHRASE)},\"protocolVersion\":${d.version()}",
+      "getVersionInfo" => "\"version\":\"sandbox\",\"commitHash\":\"\",\"buildTimestamp\":\"\",\"captiveCoreVersion\":\"sandbox\",\"protocolVersion\":${d.version()}",
+      "getLatestLedger" => d.latest_ledger()?,
+      "getFeeStats" => "\"sorobanInclusionFee\":${d.fees(50, true)},\"inclusionFee\":${d.fees(10, false)},\"latestLedger\":${d.s.sequence()}",
+      "getLedgerEntries" => d.entries(params)?,
+      "simulateTransaction" => d.rehearse(params)?,
+      "sendTransaction" => d.take(envelope_in(params)?)?,
+      "getTransaction" => d.transaction(params)?,
+      "getTransactions" => d.transactions(params)?,
+      "getEvents" => d.events(params)?,
+      _ => fail Refused { code: NO_METHOD, why: "method not found" },
+    }
+  } catch {
+    Refused { code, why } => fail Refused { code, why },
+    stellar.sandbox.Problem { text } => fail senseless(text),
+    why => fail senseless("something has no wire form: $why"),
+  }
+}
+
+fn Desk.version(d: Desk) -> u32 { d.s.ledger.header.ledger_version }
+
+fn Desk.window(d: Desk) -> str { "${d.latest()},\"oldestLedger\":${d.oldest.ledger},\"oldestLedgerCloseTime\":\"${d.oldest.time}\"" }
+
+fn text_in(v: std.json.Value, name: str) -> Option<str> fails { Refused } {
+  let found = v.get(name) ?? .Null
+  if found.is_null() { return .None }
+  .Some(found.as_str() ?? fail senseless("`$name` has to be a text"))
+}
+
+fn number_in(v: std.json.Value, name: str) -> Option<u64> fails { Refused } {
+  let found = v.get(name) ?? .Null
+  if found.is_null() { return .None }
+  .Some(std.text.parse_u64(found.encode()) ?? fail senseless("`$name` has to be a whole number"))
+}
+
+fn bytes_of(text: str) -> Vec<u8> fails { Refused } { std.enc.base64_decode_vec(text, .Standard) ?? fail senseless("this is no base64: $text") }
+
+fn base64(write: (mut Vec<u8>) -> () fails E) -> str fails E {
+  let bytes: Vec<u8> = []
+  write(mut bytes)?
+  std.enc.base64_str(bytes, .Standard)
+}
+
+fn envelope_in(params: std.json.Value) -> stellar.xdr.TransactionEnvelope fails { Refused } {
+  let text = text_in(params, "transaction")? ?? fail senseless("`transaction` is missing")
+  let envelope = stellar.xdr.TransactionEnvelope.decode(bytes_of(text)?) catch { _ => fail senseless("`transaction` is no transaction") }
+  if stellar.tx.transaction(envelope).operations.is_empty() { fail senseless("the transaction has no operation") }
+  envelope
+}
+
+fn Desk.latest_ledger(d: Desk) -> str fails { stellar.sandbox.Problem, stellar.xdr.Error } {
+  let header = d.s.ledger.header.clone()
+  let hash = stellar.apply.header_hash(header) catch { _ => fail problem("the last ledger has no hash") }
+  let record = d.s.record()?
+  let raw = base64({ mut out => stellar.xdr.LedgerHeader.write(header, mut out)? })?
+  let meta = base64({ mut out => stellar.xdr.LedgerCloseMeta.write(record, mut out)? })?
+  "\"id\":\"${std.enc.hex_str(hash)}\",\"protocolVersion\":${d.version()},\"sequence\":${d.s.sequence()},\"closeTime\":\"${d.s.time()}\",\"headerXdr\":\"$raw\",\"metadataXdr\":\"$meta\""
+}
+
+// nobody pays more than the least here to get into a ledger, whatever they offer
+fn Desk.fees(d: Desk, ledgers: u32, contracts: bool) -> str {
+  let first = d.s.sequence().saturating_sub(ledgers - 1)
+  let count = d.done.count({ done =>
+    let ops = stellar.tx.transaction(done.envelope).operations
+    done.closed.ledger >= first && stellar.apply.is_contract(ops[0].body) == contracts
+  })
+  let fee = stellar.sandbox.INCLUSION_FEE
+  let names = ["max", "min", "mode", "p10", "p20", "p30", "p40", "p50", "p60", "p70", "p80", "p90", "p95", "p99"]
+  "{${std.text.join(["\"$name\":\"$fee\"" for name in names], ",")},\"transactionCount\":\"$count\",\"ledgerCount\":$ledgers}"
+}
+
+const MOST_KEYS: u64 = 200
+
+fn Desk.entries(d: Desk, params: std.json.Value) -> str fails { Refused, stellar.sandbox.Problem, stellar.xdr.Error } {
+  let keys = params.get("keys") ?? .Null
+  if keys.len() == 0 || keys.len() > MOST_KEYS { fail senseless("`keys` has to have 1 to $MOST_KEYS keys") }
+  let found: Vec<str> = []
+  for i in 0..keys.len() {
+    let text = (keys.at(i) ?? .Null).as_str() ?? fail senseless("a key has to be a text")
+    let key = stellar.xdr.LedgerKey.decode(bytes_of(text)?) catch { _ => fail senseless("this is no key of an entry: $text") }
+    let .Some(entry) = d.s.ledger.read(key)? else { continue }
+    let until = if key is .ContractData(_) || key is .ContractCode(_) { d.s.lasts_until(key)? } else { 0 }
+    let lives = if until == 0 { "" } else { ",\"liveUntilLedgerSeq\":$until" }
+    let data = base64({ mut out => stellar.xdr.LedgerEntryData.write(entry.data, mut out)? })?
+    let ext = base64({ mut out => stellar.xdr.LedgerEntryExt.write(entry.ext, mut out) })
+    found.push("{\"key\":\"$text\",\"xdr\":\"$data\",\"lastModifiedLedgerSeq\":${entry.last_modified_ledger_seq}$lives,\"extXdr\":\"$ext\"}")
+  }
+  "\"entries\":${list(found)},\"latestLedger\":${d.s.sequence()}"
+}
+
+fn Desk.rehearse(d: Desk, params: std.json.Value) -> str needs { stellar.apply.Rehearsals } fails { Refused, stellar.xdr.Error } {
+  let envelope = envelope_in(params)?
+  let latest = d.s.sequence()
+  let consent = consent_of(envelope, text_in(params, "authMode")? ?? "")?
+  let is_newer = d.version() >= 27 && ((params.get("useUpgradedAuth") ?? .Null).as_bool() ?? false)
+  let spare = number_in(params.get("resourceConfig") ?? .Null, "instructionLeeway")? ?? 0
+  try {
+    let e = d.s.estimate(stellar.tx.transaction(envelope), consent, std.num.min(spare, std.u32.MAX.to_u64()).to_u32())?
+    let raw = base64({ mut out => stellar.xdr.SorobanTransactionData.write(e.data, mut out)? })?
+    let (needs, fee) = ("\"transactionData\":\"$raw\"", "\"minResourceFee\":\"${e.data.resource_fee}\"")
+    // what only pays for something has no result
+    if e.value_bytes.is_empty() { return "$needs,$fee,\"latestLedger\":$latest" }
+    let auth: Vec<str> = []
+    for entry in e.auth {
+      let shown = if is_newer { stellar.tx.with_address(entry) } else { entry.clone() }
+      auth.push("\"${base64({ mut out => stellar.xdr.SorobanAuthorizationEntry.write(shown, mut out)? })?}\"")
+    }
+    let result = "{\"auth\":${list(auth)},\"xdr\":\"${std.enc.base64_str(e.value_bytes, .Standard)}\"}"
+    let changes = [d.show_change(change)? for change in e.changes]
+    let changed = if changes.is_empty() { "" } else { "\"stateChanges\":${list(changes)}," }
+    "$needs,\"events\":${list(all_shown(e.seen)?)},$fee,\"results\":[$result],$changed\"latestLedger\":$latest"
+  } catch {
+    stellar.sandbox.Refusal { error, seen } => "\"error\":\"HostError: ${official(error)}\",\"events\":${list(all_shown(seen)?)},\"latestLedger\":$latest",
+    stellar.sandbox.Problem { text } => "\"error\":${quoted(text)},\"latestLedger\":$latest",
+    other => fail other,
+  }
+}
+
+fn Desk.show_change(d: Desk, change: stellar.apply.Change) -> str fails { stellar.sandbox.Problem, stellar.xdr.Error } {
+  // what is archived is as good as gone
+  let is_there = !(change.key is .ContractData(_) || change.key is .ContractCode(_)) || d.s.lasts_until(change.key)? > d.s.sequence()
+  let before: Option<stellar.xdr.LedgerEntry> = if is_there { d.s.ledger.read(change.key)? } else { .None }
+  let kind = if before is .None { "created" } else if change.after is .None { "deleted" } else { "updated" }
+  let key = base64({ mut out => stellar.xdr.LedgerKey.write(change.key, mut out)? })?
+  "{\"type\":\"$kind\",\"key\":\"$key\",\"before\":${entry_or_null(before)?},\"after\":${entry_or_null(change.after)?}}"
+}
+
+fn entry_or_null(entry: Option<stellar.xdr.LedgerEntry>) -> str fails { stellar.xdr.Error } {
+  let .Some(e) = entry else { return "null" }
+  "\"${base64({ mut out => stellar.xdr.LedgerEntry.write(e, mut out)? })?}\""
+}
+
+fn all_shown(seen: Vec<stellar.xdr.DiagnosticEvent>) -> Vec<str> fails { stellar.xdr.Error } {
+  ["\"${base64({ mut out => stellar.xdr.DiagnosticEvent.write(event, mut out)? })?}\"" for event in seen]
+}
+
+// permissions that are there already are the ones that count, unless someone wants otherwise
+fn consent_of(envelope: stellar.xdr.TransactionEnvelope, mode: str) -> stellar.apply.Consent fails { Refused } {
+  match mode {
+    "enforce" => .Given,
+    "record" => .FirstCall,
+    "record_allow_nonroot" => .AnyCall,
+    "" => {
+      let ops = stellar.tx.transaction(envelope).operations
+      if ops[0].body is .InvokeHostFunction(op) && !op.auth.is_empty() { .Given } else { .FirstCall }
+    },
+    _ => fail senseless("`authMode` has to be enforce, record or record_allow_nonroot, not `$mode`"),
+  }
+}
+
+// How the official host writes an error. Programs look for it in the text.
+fn official(why: stellar.xdr.ScError) -> str {
+  match why {
+    .Contract(code) => "Error(Contract, #$code)",
+    .WasmVm(code) => "Error(WasmVm, ${name_of(code)})",
+    .Context(code) => "Error(Context, ${name_of(code)})",
+    .Storage(code) => "Error(Storage, ${name_of(code)})",
+    .Object(code) => "Error(Object, ${name_of(code)})",
+    .Crypto(code) => "Error(Crypto, ${name_of(code)})",
+    .Events(code) => "Error(Events, ${name_of(code)})",
+    .Budget(code) => "Error(Budget, ${name_of(code)})",
+    .Value(code) => "Error(Value, ${name_of(code)})",
+    .Auth(code) => "Error(Auth, ${name_of(code)})",
+  }
+}
+
+fn name_of(code: stellar.xdr.ScErrorCode) -> str {
+  match code {
+    .ArithDomain => "ArithDomain",
+    .IndexBounds => "IndexBounds",
+    .InvalidInput => "InvalidInput",
+    .MissingValue => "MissingValue",
+    .ExistingValue => "ExistingValue",
+    .ExceededLimit => "ExceededLimit",
+    .InvalidAction => "InvalidAction",
+    .InternalError => "InternalError",
+    .UnexpectedType => "UnexpectedType",
+    .UnexpectedSize => "UnexpectedSize",
+  }
+}

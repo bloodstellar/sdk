@@ -1,0 +1,174 @@
+namespace stellar.sdk
+
+/// Puts together the description of a contract that others read in its file: its
+/// functions, and the types that these take and give. The bytes are XDR, the
+/// official `ScSpecEntry` one after the other.
+///
+/// The derives write the calls.
+pub struct Spec {
+  // finished types, and those still being written, the innermost last
+  priv done: std.Vec<std.Vec<u8>>
+  priv open: std.Vec<std.Vec<u8>>
+  // the types so far, each by its own name and by where it is from
+  priv names: std.Vec<(str, str)>
+  // how long the innermost one was before the last mention of a type
+  priv before: u64
+}
+
+/// The types that need nothing but their number.
+@derive(Copy)
+pub enum Kind {
+  Val, Bool, Void, Error, U32, I32, U64, I64, Timepoint, Duration, U128, I128, U256, I256
+  Bytes, String, Symbol, Address, MuxedAddress
+}
+
+/// What an entry of a description is about.
+@derive(Copy)
+pub enum Entry { Function, Struct, Union, Enum, Error, Event }
+
+/// Where a field of an event goes.
+@derive(Copy)
+pub enum Place { Data, Topic }
+
+/// The form of the data of an event.
+@derive(Copy)
+pub enum Form { Single, Vec, Map }
+
+/// Stands in front of every description in the file of a contract, so that the
+/// program that finishes the file finds it. The length follows, in four bytes.
+pub const MARK: str = "stellar.describe"
+
+const DOC_LIMIT: u64 = 1024
+
+pub fn Spec.new() -> Spec { Spec { done: [], open: [[]], names: [], before: 0 } }
+
+/// The bytes for the file.
+pub fn Spec.finish(move s: Spec) -> std.Vec<u8> {
+  let body: std.Vec<u8> = []
+  for part in s.open { body.push_bytes(part) }
+  for part in s.done { body.push_bytes(part) }
+  let out: std.Vec<u8> = []
+  out.push_str(MARK)
+  out.push_u32_be(body.len().to_u32())
+  out.push_bytes(body)
+  out
+}
+
+pub fn Spec.number(mut s: Spec, n: u64) {
+  s.open[s.open.len() - 1].push_u32_be(n.to_u32())
+}
+
+pub fn Spec.text(mut s: Spec, text: str) {
+  s.number(text.len())
+  let last = s.open.len() - 1
+  s.open[last].push_str(text)
+  while s.open[last].len() % 4 != 0 { s.open[last].push(0) }
+}
+
+fn Spec.doc(mut s: Spec, doc: str) { s.text(if doc.len() > DOC_LIMIT { "" } else { doc }) }
+
+pub fn Spec.kind(mut s: Spec, kind: Kind) {
+  s.before = s.open[s.open.len() - 1].len()
+  s.number(match kind {
+    .Val => 0,
+    .Bool => 1,
+    .Void => 2,
+    .Error => 3,
+    .U32 => 4,
+    .I32 => 5,
+    .U64 => 6,
+    .I64 => 7,
+    .Timepoint => 8,
+    .Duration => 9,
+    .U128 => 10,
+    .I128 => 11,
+    .U256 => 12,
+    .I256 => 13,
+    .Bytes => 14,
+    .String => 16,
+    .Symbol => 17,
+    .Address => 19,
+    .MuxedAddress => 20,
+  })
+}
+
+/// Followed by the type that may be missing.
+pub fn Spec.option(mut s: Spec) { s.number(1000) }
+
+/// Followed by the types of the result and of the error.
+pub fn Spec.outcome(mut s: Spec) { s.number(1001) }
+
+/// Followed by the type of the items.
+pub fn Spec.vec(mut s: Spec) { s.number(1002) }
+
+/// Followed by the types of keys and values.
+pub fn Spec.map(mut s: Spec) { s.number(1004) }
+
+/// Followed by `count` types.
+pub fn Spec.tuple(mut s: Spec, count: u64) {
+  s.number(1005)
+  s.number(count)
+}
+
+/// Bytes of a length that is always the same.
+pub fn Spec.sized(mut s: Spec, len: u64) {
+  s.number(1006)
+  s.number(len)
+}
+
+/// A type with a name of its own, which is `path` without where it is from. `true` when it
+/// is new here: then `entry`, its parts and `close` have to follow.
+pub fn Spec.named(mut s: Spec, name: str, path: str) -> bool {
+  s.before = s.open[s.open.len() - 1].len()
+  s.number(2000)
+  s.text(name)
+  for (known, from) in s.names {
+    if known != name { continue }
+    if from != path { two_types_with_one_name() }
+    return false
+  }
+  s.names.push((name.clone(), path.clone()))
+  s.open.push([])
+  true
+}
+
+// Others know the types of a contract by these names alone, so this stops the build.
+@cold
+fn two_types_with_one_name() { assert false }
+
+/// Takes back that the error described last is used here, but keeps what it is.
+pub fn Spec.aside(mut s: Spec) { s.open[s.open.len() - 1].truncate(s.before) }
+
+/// Starts to describe a type or an event. How many parts it has comes next.
+pub fn Spec.entry(mut s: Spec, entry: Entry, doc: str, name: str) {
+  s.number(match entry { .Function => 0, .Struct => 1, .Union => 2, .Enum => 3, .Error => 4, .Event => 5 })
+  s.doc(doc)
+  // the library that a type is from, which is not used any more
+  if !(entry is .Function) { s.text("") }
+  s.text(name)
+}
+
+pub fn Spec.close(mut s: Spec) { if s.open.try_pop() is .Some(part) { s.done.push(part) } }
+
+/// A field or a parameter, followed by its type.
+pub fn Spec.field(mut s: Spec, doc: str, name: str) {
+  s.doc(doc)
+  s.text(name)
+}
+
+/// A case of an enum, followed by the types of its `count` fields.
+pub fn Spec.case(mut s: Spec, doc: str, name: str, count: u64) {
+  s.number(if count == 0 { 0 } else { 1 })
+  s.field(doc, name)
+  if count > 0 { s.number(count) }
+}
+
+/// A case that is a number.
+pub fn Spec.numbered(mut s: Spec, doc: str, name: str, code: u32) {
+  s.field(doc, name)
+  s.number(code.to_u64())
+}
+
+pub fn Spec.place(mut s: Spec, place: Place) { s.number(match place { .Data => 0, .Topic => 1 }) }
+
+pub fn Spec.form(mut s: Spec, form: Form) { s.number(match form { .Single => 0, .Vec => 1, .Map => 2 }) }

@@ -1,0 +1,87 @@
+namespace account
+
+const FRIENDS: [str; 3] = ["anna", "ben", "cleo"]
+
+// the account wants everything in the order of the keys
+fn in_order(names: [str]) -> Vec<str> {
+  let out = names.to_vec()
+  out.sort_by { a, b => stellar.testing.key(a).cmp(stellar.testing.key(b)) }
+  out
+}
+
+fn owners(names: [str], needed: u32) -> str {
+  let keys = std.text.join(["\"@$name.key\"" for name in in_order(names)], ",")
+  "[{\"keys\":[$keys],\"needed\":$needed}]"
+}
+
+fn signed(names: [str], hash: [u8; 32]) -> str {
+  "[${std.text.join(["{\"key\":\"@$name.key\",\"signature\":\"${stellar.testing.sign(name, hash)}\"}" for name in names], ",")}]"
+}
+
+// three friends of whom two have to sign, with 100 coins
+fn shared() -> stellar.testing.Stage needs { stellar.testing.Ground } fails { stellar.testing.Problem } {
+  let t = stellar.testing.start()?
+  t.deploy("coin", "token", r#"["@minter", 0, "Coin", "COIN"]"#)?
+  t.deploy("shared", "account", owners(FRIENDS, 2))?
+  let _ = t.call("coin", "mint", r#"["@shared", 100]"#)?
+  t
+}
+
+const PAY: str = r#"["@shared", "@dan", 30]"#
+
+test "enough of the friends can pay" {
+  provide { stellar.testing.Local } {
+    let t = shared()?
+    let paid = t.attempt_as("coin", "transfer", PAY) { who, hash => if who == "shared" { signed(in_order(["ben", "cleo"]), hash) } else { "" } }?
+    assert paid is .Ok(_)
+    assert t.call("coin", "balance", r#"["@dan"]"#)? == r#""30""#
+  }
+}
+
+test "the account refuses what too few or the wrong ones sign" {
+  provide { stellar.testing.Local } {
+    let t = shared()?
+    let friends = in_order(["anna", "ben"])
+    let wrong: Vec<(Vec<str>, str)> = [
+      ([], "Error.NotEnough"),
+      (["anna"], "Error.NotEnough"),
+      (["anna", "anna"], "Error.OutOfOrder"),
+      ([friends[1].clone(), friends[0].clone()], "Error.OutOfOrder"),
+      (["dan"], "Error.Unknown"),
+    ]
+    for (names, why) in wrong {
+      assert t.attempt_as("coin", "transfer", PAY) { _, hash => signed(names, hash) }?.err() == .Some("@shared does not agree: $why")
+    }
+    // both, but for something else
+    assert t.attempt_as("coin", "transfer", PAY) { _, _ => signed(friends, [7; 32]) }? is .Err(_)
+    assert t.refusal("coin", "transfer", PAY)? == "@shared has to agree to this call, and does not sign it"
+    assert t.call("coin", "balance", r#"["@shared"]"#)? == r#""100""#
+  }
+}
+
+test "all of the friends have to agree to a change" {
+  provide { stellar.testing.Local } {
+    let t = shared()?
+    let next = owners(["dan"], 1)
+    assert t.attempt_as("shared", "change", next) { _, hash => signed(in_order(["anna", "ben"]), hash) }? is .Err(_)
+    assert t.attempt_as("shared", "change", next) { _, hash => signed(in_order(FRIENDS), hash) }? is .Ok(_)
+    assert t.attempt_as("coin", "transfer", PAY) { _, hash => signed(in_order(["anna", "ben"]), hash) }? is .Err(_)
+    assert t.attempt_as("coin", "transfer", PAY) { _, hash => signed(["dan"], hash) }? is .Ok(_)
+  }
+}
+
+test "an account needs owners in order, and no more than there are" {
+  provide { stellar.testing.Local } {
+    let t = stellar.testing.start()?
+    let backwards = in_order(FRIENDS)
+    backwards.reverse()
+    let keys = std.text.join(["\"@$name.key\"" for name in backwards], ",")
+    for args in [owners(FRIENDS, 0), owners(FRIENDS, 4), owners([], 0), "[{\"keys\":[$keys],\"needed\":1}]"] {
+      let told = try {
+        t.deploy("shared", "account", args)?
+        ""
+      } catch { why => why.text }
+      assert told == "shared cannot start: Error.Unusable"
+    }
+  }
+}

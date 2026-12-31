@@ -1,0 +1,45 @@
+namespace sandbox
+
+layer Echo: stellar.client.Server {
+  fn ask(question: str) -> str fails { stellar.client.Problem } {
+    if question == "broken" { fail stellar.client.Problem { text: "a \"bad\" day" } }
+    "{\"asked\":$question}"
+  }
+
+  fn get(url: str) -> str fails { stellar.client.Problem } {
+    if url == "/wait?ledgers=x" { fail stellar.client.Problem { text: "`x` is no number" } }
+    "{\"opened\":\"$url\"}"
+  }
+}
+
+fn told(answer: http.Response) -> str {
+  let head = "${answer.status} ${answer.content_type} ${answer.header("Access-Control-Allow-Origin") ?? "-"}"
+  "$head ${std.text.from_utf8_lossy(answer.body.as_bytes())}"
+}
+
+test "questions and pages find their way" {
+  provide { Echo, Web } {
+    let json = "application/json *"
+    for path in ["/", "/rpc"] { assert told(http.call(.Post, path, "Origin: http://a.example", "7")) == "200 $json {\"asked\":7}" }
+    for method in [http.Method.Get, .Post] {
+      assert told(http.call(method, "/friendbot?addr=G", "Origin: http://a.example")) == "200 $json {\"opened\":\"/friendbot?addr=G\"}"
+    }
+    assert told(http.call(.Post, "/wait?ledgers=3", "Origin: http://a.example")) == "200 $json {\"opened\":\"/wait?ledgers=3\"}"
+
+    assert told(http.call(.Post, "/rpc", "Origin: http://a.example", "broken")) == "400 $json {\"status\":400,\"title\":\"Bad Request\",\"detail\":\"a \\\"bad\\\" day\"}"
+    assert told(http.call(.Post, "/wait?ledgers=x", "Origin: http://a.example")) == "400 $json {\"status\":400,\"title\":\"Bad Request\",\"detail\":\"`x` is no number\"}"
+    let statuses = [http.call(method, page).status for (method, page) in [(http.Method.Get, "/rpc"), (.Get, "/wait?ledgers=3"), (.Post, "/other")]]
+    assert statuses == [405, 405, 404]
+  }
+}
+
+test "a page of any site may ask" {
+  provide { Echo, Web } {
+    let asked = "Origin: http://localhost:3000\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type,x-client-name"
+    let answer = http.call(.Options, "/rpc", asked)
+    assert answer.status == 204
+    let names = ["Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"]
+    let allowed = [answer.header(name) ?? "-" for name in names]
+    assert allowed == ["*", "GET, POST", "*"]
+  }
+}

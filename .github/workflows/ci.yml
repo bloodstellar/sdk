@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.28
+      # Blood uses the LLVM of the system on Linux, and Ubuntu has one that is too old
+      - name: Install LLVM 23
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install lld
+            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          else
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+            echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+            sudo apt-get update && sudo apt-get install -y clang-23 lld-23
+            echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+          fi
+      - uses: actions/cache@v6
+        with:
+          path: out/core-*
+          key: core-${{ matrix.os }}-${{ hashFiles('testing/package.blood', 'tools/host.sh') }}
+      - run: echo "LIBRARY_PATH=$(sh tools/host.sh)" >> "$GITHUB_ENV"
+      - run: blood check --all-errors
+      - run: blood lint
+      - run: blood test --timeout=500
+      - run: blood build contract.main -o out/contract
+      - name: Build every contract
+        run: for name in counter token pool account exercise tour; do out/contract build "$name"; done
+      - name: Use contracts with the official stellar program
+        if: runner.os == 'macOS'
+        run: |
+          brew install stellar-cli
+          blood build sandbox.main -o out/sandbox --release
+          sh bench/local.sh 8070 30
+          sh bench/local.sh 8070 28

@@ -1,0 +1,271 @@
+namespace stellar.wasm
+
+fn put_number(mut out: Vec<u8>, x: u64) {
+  let rest = x
+  while rest >= 0x80 {
+    out.push((rest & 0x7F | 0x80).to_u8())
+    rest >>= 7
+  }
+  out.push(rest.to_u8())
+}
+
+fn put_signed(mut out: Vec<u8>, x: u64) {
+  let rest = x.cast_signed()
+  loop {
+    let low = (rest.cast_unsigned() & 0x7F).to_u8()
+    rest >>= 7
+    let is_last = (rest == 0 && low & 0x40 == 0) || (rest == -1 && low & 0x40 != 0)
+    if is_last {
+      out.push(low)
+      return
+    }
+    out.push(low | 0x80)
+  }
+}
+
+fn put_part(mut out: Vec<u8>, bytes: [u8]) {
+  put_number(mut out, bytes.len())
+  out.push_bytes(bytes)
+}
+
+fn put_text(mut out: Vec<u8>, text: str) {
+  put_number(mut out, text.len())
+  out.push_str(text)
+}
+
+fn put_section(mut out: Vec<u8>, id: u8, count: u64, items: [u8]) {
+  if count == 0 { return }
+  let body: Vec<u8> = []
+  put_number(mut body, count)
+  body.push_bytes(items)
+  out.push(id)
+  put_part(mut out, body)
+}
+
+fn put_limits(mut out: Vec<u8>, limits: Limits) {
+  out.push(if limits.most is .Some(_) { 1 } else { 0 })
+  put_number(mut out, limits.least)
+  if limits.most is .Some(most) { put_number(mut out, most) }
+}
+
+/// Where everything stands in the new file. What is not used has no place.
+struct Places { types: Vec<u64>, functions: Vec<u64>, globals: Vec<u64> }
+
+const NOWHERE: u64 = std.u64.MAX
+
+fn put_op(mut out: Vec<u8>, op: Op, tables: Vec<Vec<u64>>, places: Places) {
+  if op.code >= LONG {
+    out.push(0xFC)
+    put_number(mut out, op.code - LONG)
+    put_number(mut out, op.a)
+    if op.code == MEMORY_COPY { put_number(mut out, op.b) }
+    return
+  }
+  out.push(op.code.to_u8())
+  match op.code {
+    BLOCK | LOOP | IF | I32_CONST | I64_CONST => put_signed(mut out, op.a),
+    BR | BR_IF | LOCAL_GET | LOCAL_SET | LOCAL_TEE | MEMORY_SIZE | MEMORY_GROW => put_number(mut out, op.a),
+    BR_TABLE => {
+      let targets = tables[op.a]
+      put_number(mut out, targets.len() - 1)
+      for target in targets { put_number(mut out, target) }
+    },
+    CALL => put_number(mut out, places.functions[op.a]),
+    CALL_INDIRECT => {
+      put_number(mut out, places.types[op.a])
+      put_number(mut out, op.b)
+    },
+    GLOBAL_GET | GLOBAL_SET => put_number(mut out, places.globals[op.a]),
+    _ => if is_access(op.code) {
+      put_number(mut out, op.a)
+      put_number(mut out, op.b)
+    },
+  }
+}
+
+fn put_start(mut out: Vec<u8>, at: u64) {
+  out.push(I32_CONST.to_u8())
+  put_signed(mut out, i32_const(at).a)
+  out.push(END.to_u8())
+}
+
+/// The file for a module: only what its exports reach.
+fn write_module(m: Module, mut shares: Vec<Share>) -> Vec<u8> {
+  let reached = reach(m)
+  let places = Places {
+    types: Vec.filled(m.types.len(), NOWHERE),
+    functions: Vec.filled(m.functions.len(), NOWHERE),
+    globals: Vec.filled(m.globals.len(), NOWHERE),
+  }
+  let types: Vec<u8> = []
+  let type_count: u64 = 0
+  for i in 0..m.types.len() {
+    if !reached.types[i] { continue }
+    places.types[i] = type_count
+    type_count += 1
+    types.push(0x60)
+    put_part(mut types, m.types[i].params)
+    put_part(mut types, m.types[i].results)
+  }
+
+  let imports: Vec<u8> = []
+  let functions: Vec<u8> = []
+  let import_count: u64 = 0
+  for i in 0..m.functions.len() {
+    if reached.functions[i] && m.functions[i].host is .Some(host) {
+      places.functions[i] = import_count
+      import_count += 1
+      put_text(mut imports, host.module)
+      put_text(mut imports, host.name)
+      imports.push(0)
+      put_number(mut imports, places.types[m.functions[i].type])
+    }
+  }
+  let own: u64 = 0
+  for i in 0..m.functions.len() {
+    if reached.functions[i] && m.functions[i].host is .None {
+      places.functions[i] = import_count + own
+      own += 1
+      put_number(mut functions, places.types[m.functions[i].type])
+    }
+  }
+
+  let globals: Vec<u8> = []
+  let global_count: u64 = 0
+  for i in 0..m.globals.len() {
+    if !reached.globals[i] { continue }
+    places.globals[i] = global_count
+    global_count += 1
+    globals.push(m.globals[i].type)
+    globals.push(if m.globals[i].changes { 1 } else { 0 })
+    for op in m.globals[i].start { put_op(mut globals, op, [], places) }
+    globals.push(END.to_u8())
+  }
+
+  let exports: Vec<u8> = []
+  let export_count: u64 = 0
+  for export in m.exports {
+    if export.kind == .Memory && !reached.memory { continue }
+    export_count += 1
+    put_text(mut exports, export.name)
+    exports.push(match export.kind { .Function => 0, .Table => 1, .Memory => 2, .Global => 3 })
+    put_number(mut exports, match export.kind {
+      .Function => places.functions[export.index],
+      .Global => places.globals[export.index],
+      _ => export.index,
+    })
+  }
+
+  let codes: Vec<u8> = []
+  for i in 0..m.functions.len() {
+    if !reached.functions[i] || m.functions[i].host is .Some(_) { continue }
+    let before = codes.len()
+    put_part(mut codes, code_of(m.functions[i], places))
+    shares.push(Share { name: m.functions[i].name.clone(), bytes: codes.len() - before })
+  }
+
+  let out = MAGIC.to_vec()
+  put_section(mut out, 1, type_count, types)
+  put_section(mut out, 2, import_count, imports)
+  put_section(mut out, 3, own, functions)
+  if reached.table && m.table is .Some(table) {
+    let body: Vec<u8> = [0x70]
+    put_limits(mut body, table)
+    put_section(mut out, 4, 1, body)
+  }
+  if reached.memory && m.memory is .Some(memory) {
+    let body: Vec<u8> = []
+    put_limits(mut body, memory)
+    put_section(mut out, 5, 1, body)
+  }
+  put_section(mut out, 6, global_count, globals)
+  put_section(mut out, 7, export_count, exports)
+  if reached.table {
+    let body: Vec<u8> = []
+    for element in m.elements {
+      body.push(0)
+      put_start(mut body, element.at)
+      put_number(mut body, element.functions.len())
+      for f in element.functions { put_number(mut body, places.functions[f]) }
+    }
+    put_section(mut out, 9, m.elements.len(), body)
+  }
+  put_section(mut out, 10, own, codes)
+  if reached.memory {
+    let body: Vec<u8> = []
+    for data in m.data {
+      body.push(0)
+      put_start(mut body, data.at)
+      put_part(mut body, data.bytes)
+    }
+    put_section(mut out, 11, m.data.len(), body)
+  }
+  for custom in m.custom {
+    let body: Vec<u8> = []
+    put_text(mut body, custom.name)
+    body.push_bytes(custom.bytes)
+    out.push(0)
+    put_part(mut out, body)
+  }
+  out
+}
+
+fn code_of(f: Function, places: Places) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let runs: Vec<(u64, u8)> = []
+  for kind in f.locals {
+    let last = runs.len()
+    if last > 0 && runs[last - 1].1 == kind { runs[last - 1].0 += 1 } else { runs.push((1, kind)) }
+  }
+  put_number(mut out, runs.len())
+  for (count, kind) in runs {
+    put_number(mut out, count)
+    out.push(kind)
+  }
+  for op in f.code { put_op(mut out, op, f.tables, places) }
+  out
+}
+
+/// What the exports of a module use.
+struct Reached { types: Vec<bool>, functions: Vec<bool>, globals: Vec<bool>, table: bool, memory: bool }
+
+fn reach(m: Module) -> Reached {
+  let r = Reached {
+    types: Vec.filled(m.types.len(), false),
+    functions: Vec.filled(m.functions.len(), false),
+    globals: Vec.filled(m.globals.len(), false),
+    table: false,
+    memory: false,
+  }
+  let next: Vec<u64> = []
+  for export in m.exports {
+    match export.kind {
+      .Function => next.push(export.index),
+      .Global => r.globals[export.index] = true,
+      .Table => r.table = true,
+      .Memory => {},
+    }
+  }
+  while next.try_pop() is .Some(i) {
+    if r.functions[i] { continue }
+    r.functions[i] = true
+    let f = m.functions[i]
+    r.types[f.type] = true
+    if f.host is .Some(host) && host.uses_memory { r.memory = true }
+    for op in f.code {
+      match op.code {
+        CALL => next.push(op.a),
+        CALL_INDIRECT => {
+          r.types[op.a] = true
+          if !r.table { for element in m.elements { for f in element.functions { next.push(f) } } }
+          r.table = true
+        },
+        GLOBAL_GET | GLOBAL_SET => r.globals[op.a] = true,
+        BLOCK | LOOP | IF => if op.a < m.types.len() { r.types[op.a] = true },
+        MEMORY_SIZE | MEMORY_GROW | MEMORY_COPY | MEMORY_FILL => r.memory = true,
+        _ => if is_access(op.code) { r.memory = true },
+      }
+    }
+  }
+  r
+}

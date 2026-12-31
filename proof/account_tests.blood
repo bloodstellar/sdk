@@ -1,0 +1,52 @@
+namespace proof
+
+const FRIENDS: [str; 4] = ["anna", "ben", "cleo", "dan"]
+
+test "an account in Blood agrees when its twin in Rust does" {
+  provide { stellar.testing.Local } {
+    let t = stellar.testing.start()?
+    t.deploy("coin", "token", r#"["@minter", 0, "Coin", "COIN"]"#)?
+    let names = FRIENDS.to_vec()
+    names.sort_by { a, b => stellar.testing.key(a).cmp(stellar.testing.key(b)) }
+    // three share it, and the last one is a stranger; the keys are in their order
+    let keys = std.text.join(["\"@$name.key\"" for name in names.view_of()[..3]], ",")
+    let accounts = [("ours", stellar.build.build("account", FOLDER)?), ("theirs", std.sys.Fs.read("proof/testdata/official/account.wasm")?)]
+    for (name, wasm) in accounts {
+      t.deploy_file(name, wasm, "[{\"keys\":[$keys],\"needed\":2}]")?
+      let _ = t.call("coin", "mint", "[\"@$name\", 1000]")?
+    }
+    // every way in which up to three of the four can sign, one after the other
+    let ways: Vec<Vec<u64>> = [[]]
+    for a in 0..4 {
+      ways.push([a])
+      for b in 0..4 {
+        ways.push([a, b])
+        for c in 0..4 { ways.push([a, b, c]) }
+      }
+    }
+    for concerns_owners in [false, true] {
+      let agreed: u64 = 0
+      for way in ways {
+        let answers: Vec<str> = []
+        for name in ["ours", "theirs"] {
+          let (contract, function, args) = if concerns_owners {
+            (name.clone(), "change", "[{\"keys\":[$keys],\"needed\":2}]")
+          } else {
+            ("coin", "transfer", "[\"@$name\", \"@eve\", 1]")
+          }
+          let answer = t.attempt_as(contract, function, args) { _, hash =>
+            "[${std.text.join(["{\"key\":\"@${names[i]}.key\",\"signature\":\"${stellar.testing.sign(names[i], hash)}\"}" for i in way], ",")}]"
+          }?
+          answers.push(match answer {
+            .Ok(_) => "yes",
+            .Err(why) => why.replace("@$name", "it"),
+          })
+        }
+        assert "$way ${answers[0]}" == "$way ${answers[1]}"
+        if answers[0] == "yes" { agreed += 1 }
+      }
+      // two or three of the owners in their order, or all three
+      assert agreed == if concerns_owners { 1 } else { 4 }
+    }
+  }
+}

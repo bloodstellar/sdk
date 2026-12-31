@@ -1,0 +1,493 @@
+namespace stellar.wasm
+
+/// Something that a contract says about itself to those who read its file.
+pub struct Note { pub key: str, pub value: str }
+
+// how `stellar.sdk.Spec` marks the descriptions in the file
+const MARK: [u8] = b"stellar.describe"
+
+// the one function that the source of a contract exports
+const START: str = "contract"
+
+// where in memory the arguments of a call are put: the far end of the stack, which nothing
+// has used yet when a call begins
+const ARGS: u64 = 16
+
+const LONGEST_NAME: u64 = 32
+const MOST_ARGS: u64 = 32
+
+// the first version of the protocol with contracts
+const FIRST_PROTOCOL: u32 = 20
+
+/// How many bytes of the finished file a function of the source takes.
+pub struct Share { pub name: str, pub bytes: u64 }
+
+pub struct Finished {
+  pub contract: Vec<u8>
+  /// The largest first. Names are there only when the linker has not thrown them away.
+  pub shares: Vec<Share>
+}
+
+/// Makes a contract of the file that `blood build --emit cdylib` writes for wasm32: one
+/// export for each function of the contract, the names of the host functions as the
+/// ledger knows them, the description where everyone looks for it, and nothing else.
+pub fn finish(raw: [u8], notes: Vec<Note>) -> Finished fails { Refused } { finish_with(raw, notes, true)? }
+
+/// The same contract with all that the compiler wrote, for who wants to know whether it was
+/// making the file small that changed something.
+pub fn finish_as_it_is(raw: [u8], notes: Vec<Note>) -> Finished fails { Refused } { finish_with(raw, notes, false)? }
+
+fn finish_with(raw: [u8], notes: Vec<Note>, is_small: bool) -> Finished fails { Refused } {
+  let m = read_module(raw)?
+  let start = find_start(m)?
+  let entry = enter(m, start)
+  let direct: Option<u64> = if is_small { take_args(mut m, entry) } else { .None }
+  m.exports.retain(|e| e.kind == .Memory)
+  let descriptions = take_descriptions(mut m, entry)?
+  let spec = Interface { protocol: 0, functions: [], types: [], events: [], notes: [], exports: [] }
+  let entries = read_spec(descriptions, mut spec)?
+  check_names(spec)?
+  if spec.functions.is_empty() { fail refused("the file describes no function: is `@derive(stellar.sdk.Contract)` missing?") }
+
+  for i in 0..spec.functions.len() {
+    let name = text_of(spec.functions[i].name)?
+    let count = spec.functions[i].inputs.len()
+    if count > MOST_ARGS { fail refused("`$name` takes more than $MOST_ARGS arguments") }
+    let code = if direct is .Some(function) { direct_code(count, i, function) } else { start_code(count, i, entry) }
+    let at = add_function(mut m, FuncType { params: Vec.filled(count, I64), results: [I64] }, code)
+    m.functions[at].name = name.clone()
+    m.exports.push(Export { name, kind: .Function, index: at })
+  }
+
+  place_names(mut m)?
+  connect(mut m)?
+  if is_small {
+    make_small(mut m)
+    m.data = shorten(m.data)
+  }
+  let reached = reach(m)
+  let protocol = FIRST_PROTOCOL
+  for i in 0..m.functions.len() {
+    if !reached.functions[i] { continue }
+    if m.functions[i].host is .Some(host) { protocol = std.num.max(protocol, known_since("${host.module}.${host.name}")) }
+    for op in m.functions[i].code {
+      if is_float(op.code) { fail refused("the code works with floating point numbers, which contracts cannot") }
+    }
+  }
+
+  let version: Vec<u8> = []
+  stellar.xdr.put_u32(mut version, 0)
+  stellar.xdr.put_u32(mut version, protocol)
+  stellar.xdr.put_u32(mut version, 0)
+  let said: Vec<u8> = []
+  for note in notes {
+    stellar.xdr.put_u32(mut said, 0)
+    put_xdr_text(mut said, note.key)
+    put_xdr_text(mut said, note.value)
+  }
+  m.custom = [Custom { name: SPEC, bytes: entries }, Custom { name: VERSION, bytes: version }]
+  if !notes.is_empty() { m.custom.push(Custom { name: NOTES, bytes: said }) }
+  let shares: Vec<Share> = []
+  let contract = write_module(m, mut shares)
+  shares.sort_by(|a, b| b.bytes.cmp(a.bytes))
+  Finished { contract, shares }
+}
+
+fn make_small(mut m: Module) {
+  clean(mut m)
+  merge(mut m)
+  // each of these makes more for the others to do
+  let has_places = false
+  loop {
+    clean(mut m)
+    let has_changed = choose(mut m)
+    if narrow(mut m) { has_changed = true }
+    if drop_params(mut m) { has_changed = true }
+    clean(mut m)
+    if put_in_place(mut m) { has_changed = true }
+    // last, as nobody can tell any more what a function does once it is inside of another
+    if !has_changed { has_changed = put_inside(mut m) }
+    if !has_changed {
+      // functions that differ in this alone would not become one any more
+      if has_places || !fix_frames(mut m) { break }
+      has_places = true
+    }
+    merge(mut m)
+  }
+}
+
+// the file from the compiler has one name for each thing, and so has the finished one
+fn check_names(spec: Interface) fails { Refused } {
+  let names: Vec<Vec<u8>> = []
+  for t in spec.types {
+    names.push(match t {
+      .UdtStructV0(t) => t.name.clone(),
+      .UdtUnionV0(t) => t.name.clone(),
+      .UdtEnumV0(t) => t.name.clone(),
+      .UdtErrorEnumV0(t) => t.name.clone(),
+      .FunctionV0(f) => f.name.clone(),
+      .EventV0(e) => e.name.clone(),
+    })
+  }
+  for e in spec.events { names.push(e.name.clone()) }
+  check_unique(names, "types")?
+  check_unique([f.name.clone() for f in spec.functions], "functions")?
+}
+
+fn check_unique(names: Vec<Vec<u8>>, what: str) fails { Refused } {
+  for i in 0..names.len() {
+    for k in 0..i { if names[i] == names[k] { fail refused("two $what have the name `${text_of(names[i])?}`") } }
+  }
+}
+
+fn put_xdr_text(mut out: Vec<u8>, text: str) {
+  stellar.xdr.put_u32(mut out, text.len().to_u32())
+  out.push_str(text)
+  while out.len() % 4 != 0 { out.push(0) }
+}
+
+fn find_start(m: Module) -> u64 fails { Refused } {
+  for export in m.exports {
+    if export.name != START || export.kind != .Function { continue }
+    let type = m.types[m.functions[export.index].type]
+    if type.params != [I32, I32] || type.results != [I64] {
+      fail refused("`$START` has to be `fn contract(op: u32, args: stellar.sdk.Args) -> u64`")
+    }
+    return export.index
+  }
+  fail refused("the file exports no function with the name `$START`")
+}
+
+// What `contract` does is prepare for traps that others want to know about, call one
+// function, and clean up. Here nobody is left after a trap, so the call is enough. When it
+// cannot be found, everything stays.
+fn enter(m: Module, start: u64) -> Vec<Op> {
+  let everything = [with(LOCAL_GET, 0), with(LOCAL_GET, 1), with(CALL, start)].to_vec()
+  let code = m.functions[start].code
+  let place: Option<u64> = .None
+  for i in 0..code.len() {
+    if code[i].code != CALL || m.types[m.functions[code[i].a].type].results != [I64] { continue }
+    if place is .Some(_) { return everything }
+    place = .Some(i)
+  }
+  let .Some(last) = place else { return everything }
+  let missing = m.types[m.functions[code[last].a].type].params.len()
+  let i = last
+  while missing > 0 {
+    if i == 0 { return everything }
+    i -= 1
+    let op = code[i]
+    if op.code == LOCAL_GET && op.a > 1 { return everything }
+    let is_load = op.code >= I32_LOAD && op.code <= LAST_LOAD
+    let .Some(taken) = inputs(if is_load { I32_EQZ } else { op.code }) else { return everything }
+    missing = missing - 1 + taken
+  }
+  code[i..last + 1].to_vec()
+}
+
+// A function like the one that `entry` calls, but which gets the arguments themselves and
+// not where in memory they are. Nothing when it does more with that than to read them.
+fn take_args(mut m: Module, entry: Vec<Op>) -> Option<u64> {
+  if entry.len() != 3 || entry[0] != with(LOCAL_GET, 0) || entry[1] != with(LOCAL_GET, 1) || entry[2].code != CALL { return .None }
+  let at = entry[2].a
+  // some do nothing but call the next one
+  for _ in 0..m.functions.len() {
+    let code = m.functions[at].code
+    if code.len() == 4 && code[0] == entry[0] && code[1] == entry[1] && code[2].code == CALL && m.functions[code[2].a].host is .None { at = code[2].a }
+  }
+  let f = m.functions[at].clone()
+  free_params(mut f, [I32, I32])
+  let code: Vec<Op> = []
+  let i: u64 = 0
+  while i < f.code.len() {
+    let op = f.code[i]
+    i += 1
+    if !is_local(op.code) || op.a == 0 {
+      code.push(op)
+      continue
+    }
+    if op.a > 1 {
+      code.push(with(op.code, op.a + MOST_ARGS - 1))
+      continue
+    }
+    if op.code != LOCAL_GET { return .None }
+    let at: u64 = 0
+    if f.code[i].code == I32_CONST && f.code[i + 1].code == I32_ADD {
+      at = low(f.code[i].a)
+      i += 2
+    }
+    if f.code[i].code != I64_LOAD { return .None }
+    at += f.code[i].b
+    i += 1
+    if at % 8 != 0 || at >= 8 * MOST_ARGS { return .None }
+    code.push(with(LOCAL_GET, 1 + at / 8))
+  }
+  f.code = code
+  let params: Vec<u8> = [I32]
+  for _ in 0..MOST_ARGS { params.push(I64) }
+  f.type = add_type(mut m, FuncType { params, results: [I64] })
+  m.functions.push(f)
+  .Some(m.functions.len() - 1)
+}
+
+// calls for operation number `op` with the arguments that it has, and nothing for the others
+fn direct_code(arg_count: u64, op: u64, function: u64) -> Vec<Op> {
+  let code: Vec<Op> = [i32_const(op)]
+  for i in 0..MOST_ARGS { code.push(if i < arg_count { with(LOCAL_GET, i) } else { i64_const(0) }) }
+  code.push(with(CALL, function))
+  code.push(bare(END))
+  code
+}
+
+// puts the arguments where `args` points to, and calls for operation number `op`
+fn start_code(arg_count: u64, op: u64, entry: Vec<Op>) -> Vec<Op> {
+  let code: Vec<Op> = []
+  for i in 0..arg_count {
+    code.push(i32_const(0))
+    code.push(with(LOCAL_GET, i))
+    code.push(Op { code: I64_STORE, a: 3, b: ARGS + 8 * i })
+  }
+  for step in entry {
+    code.push(match (step.code, step.a) {
+      (LOCAL_GET, 0) => i32_const(op),
+      (LOCAL_GET, 1) => i32_const(ARGS),
+      _ => step,
+    })
+  }
+  code.push(bare(END))
+  code
+}
+
+fn add_function(mut m: Module, takes_and_gives: FuncType, code: Vec<Op>) -> u64 {
+  let type = add_type(mut m, takes_and_gives)
+  m.functions.push(Function { name: "", type, host: .None, locals: [], code: code.clone(), tables: [] })
+  m.functions.len() - 1
+}
+
+fn add_type(mut m: Module, type: FuncType) -> u64 {
+  for i in 0..m.types.len() { if m.types[i] == type { return i } }
+  m.types.push(type.clone())
+  m.types.len() - 1
+}
+
+// Cuts the descriptions out of the data. Only those that the code still names count: the
+// others are of events that are never published.
+fn take_descriptions(mut m: Module, entry: Vec<Op>) -> Vec<Vec<u8>> fails { Refused } {
+  let named: Vec<u64> = []
+  let seen: Vec<bool> = Vec.filled(m.functions.len(), false)
+  let next: Vec<u64> = []
+  look(mut named, mut next, entry)
+  while next.try_pop() is .Some(i) {
+    if seen[i] { continue }
+    seen[i] = true
+    look(mut named, mut next, m.functions[i].code)
+  }
+  let out: Vec<Vec<u8>> = []
+  let rest: Vec<Data> = []
+  for data in m.data {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + MARK.len() + 4 <= data.bytes.len() {
+      if data.bytes[i..i + MARK.len()] != MARK {
+        i += 1
+        continue
+      }
+      let start = i + MARK.len() + 4
+      let end = start + std.bytes.load_u32_be(data.bytes, i + MARK.len()).to_u64()
+      if end > data.bytes.len() { fail refused("a description in the file is cut off") }
+      if named.contains(data.at + i) { out.push(data.bytes[start..end].to_vec()) }
+      rest.push(Data { at: data.at + from, bytes: data.bytes[from..i].to_vec() })
+      from = end
+      i = end
+    }
+    rest.push(Data { at: data.at + from, bytes: data.bytes[from..].to_vec() })
+  }
+  m.data = rest
+  out
+}
+
+// which numbers the code has, and which functions it calls
+fn look(mut named: Vec<u64>, mut next: Vec<u64>, code: Vec<Op>) {
+  for op in code {
+    if op.code == I32_CONST { named.push(op.a) }
+    if op.code == CALL { next.push(op.a) }
+  }
+}
+
+// how `stellar` ends the lists of names that it hands to the host
+const NAMES_MARK: [u8] = b"stellar.names"
+
+// Writes into each list of names where in memory they are, which is how the host wants to
+// know it, and removes what was only there to find them.
+fn place_names(mut m: Module) fails { Refused } {
+  for d in 0..m.data.len() {
+    let base = m.data[d].at
+    let i: u64 = 0
+    while i + NAMES_MARK.len() <= m.data[d].bytes.len() {
+      if m.data[d].bytes[i..i + NAMES_MARK.len()] != NAMES_MARK {
+        i += 1
+        continue
+      }
+      let bytes = m.data[d].bytes.clone()
+      let count = digits(bytes, i, 1)?
+      let lengths = [digits(bytes, i, count + 1 - k)? for k in 0..count]
+      let total: u64 = 0
+      for len in lengths { total += len }
+      let behind = 4 * (count + 1)
+      if behind + total + 8 * count > i { fail refused("a list of names is cut off") }
+      let name = i - behind - total
+      let place = name - 8 * count
+      for len in lengths {
+        std.bytes.store_u32_le_slice(mut m.data[d].bytes, place, (base + name).to_u32())
+        std.bytes.store_u32_le_slice(mut m.data[d].bytes, place + 4, len.to_u32())
+        place += 8
+        name += len
+      }
+      for k in name..i + NAMES_MARK.len() { m.data[d].bytes[k] = 0 }
+      i += NAMES_MARK.len()
+    }
+  }
+}
+
+// the number that four digits make, `back` numbers before `end`
+fn digits(bytes: Vec<u8>, end: u64, back: u64) -> u64 fails { Refused } {
+  if end < 4 * back { fail refused("a list of names is cut off") }
+  let n: u64 = 0
+  for c in bytes[end - 4 * back..end - 4 * back + 4] {
+    if c < '0' || c > '9' { fail refused("a list of names has no length") }
+    n = n * 10 + (c - '0').to_u64()
+  }
+  n
+}
+
+// Memory is empty at the start, so zeros need not be written, unless there are so few that
+// another part would cost more.
+fn shorten(data: Vec<Data>) -> Vec<Data> {
+  let parts = data.clone()
+  parts.sort_by(|a, b| a.at.cmp(b.at))
+  let out: Vec<Data> = []
+  for part in parts {
+    for i in 0..part.bytes.len() {
+      if part.bytes[i] == 0 { continue }
+      let at = part.at + i
+      let last = out.len()
+      if last == 0 || at - (out[last - 1].at + out[last - 1].bytes.len()) > SMALL_GAP {
+        out.push(Data { at, bytes: [part.bytes[i]] })
+        continue
+      }
+      while out[last - 1].at + out[last - 1].bytes.len() < at { out[last - 1].bytes.push(0) }
+      out[last - 1].bytes.push(part.bytes[i])
+    }
+  }
+  out
+}
+
+const SMALL_GAP: u64 = 113
+
+// numbers with a point: contracts of the ledger work without them
+fn is_float(code: u64) -> bool {
+  let is_access = code == 0x2A || code == 0x2B || code == 0x38 || code == 0x39
+  is_access || (code >= 0x5B && code <= 0x66) || (code >= 0x8B && code <= 0xA6) || (code >= 0xA8 && code <= 0xAB) || (code >= 0xAE && code <= 0xBF)
+}
+
+/// Gives the host functions the names and the arguments that the ledger knows.
+///
+/// In the file from the compiler they are called `env.stellar_l_1`. A slice comes as its
+/// address and its length, and the ledger takes both as a `U32Val`.
+fn connect(mut m: Module) fails { Refused } {
+  let describe: Option<u64> = .None
+  let count = m.functions.len()
+  for i in 0..count {
+    let .Some(host) = m.functions[i].host.clone() else { continue }
+    if host.name == "stellar_describe" {
+      describe = .Some(i)
+      continue
+    }
+    if !host.name.starts_with("stellar_") || host.name.len() != 11 || host.name.byte(9) != '_' {
+      fail refused("`${host.name}` is no function of the ledger")
+    }
+    let known = HostName { module: host.name[8..9].clone(), name: host.name[10..].clone(), uses_memory: false }
+    let params = m.types[m.functions[i].type].params.clone()
+    if !params.contains(I32) {
+      m.functions[i].host = .Some(known)
+      continue
+    }
+    known.uses_memory = true
+    let given = pass_slices(params, known)
+    let type = add_type(mut m, FuncType { params: Vec.filled(given.count, I64), results: [I64] })
+    m.functions.push(Function { name: "", type, host: .Some(known), locals: [], code: [], tables: [] })
+    let code = given.code
+    code.push(with(CALL, m.functions.len() - 1))
+    code.push(bare(END))
+    m.functions[i].host = .None
+    m.functions[i].code = code
+  }
+  for i in 0..m.functions.len() {
+    let code: Vec<Op> = []
+    for op in m.functions[i].code {
+      if op.code == CALL && describe == .Some(op.a) {
+        code.push(bare(DROP))
+        code.push(bare(DROP))
+        code.push(i64_const(VOID))
+      } else {
+        code.push(op)
+      }
+    }
+    m.functions[i].code = code
+  }
+}
+
+// how the ledger writes that there is nothing
+const VOID: u64 = 2
+
+// how the ledger marks a number of 32 bits
+const U32_TAG: u64 = 4
+
+struct Passed { code: Vec<Op>, count: u64 }
+
+// The arguments of a host function, from those of the function in the source.
+fn pass_slices(params: Vec<u8>, host: HostName) -> Passed {
+  if host.module == "m" { return pass_map(params.len() - 4) }
+  if host.module == "b" && host.name == "m" { return pass_choice() }
+  let code: Vec<Op> = []
+  let count: u64 = 0
+  let i: u64 = 0
+  while i < params.len() {
+    count += 1
+    code.push(with(LOCAL_GET, i))
+    if params[i] == I32 { push_u32(mut code) }
+    i += 1
+  }
+  Passed { code, count }
+}
+
+// maybe the map, and then where the keys are, where the values are, and how many
+fn pass_map(first: u64) -> Passed {
+  let code: Vec<Op> = [with(LOCAL_GET, i) for i in 0..first]
+  for i in [first + 2, first, first + 1] {
+    code.push(with(LOCAL_GET, i))
+    push_u32(mut code)
+  }
+  Passed { code, count: first + 3 }
+}
+
+// a name, where the ones are that it can be, and how many
+fn pass_choice() -> Passed {
+  let code: Vec<Op> = [with(LOCAL_GET, 0), with(LOCAL_GET, 2)]
+  push_u32(mut code)
+  code.push(with(LOCAL_GET, 1))
+  push_u32_of_u64(mut code)
+  Passed { code, count: 3 }
+}
+
+fn push_u32(mut code: Vec<Op>) {
+  code.push(bare(I64_EXTEND_I32_U))
+  push_u32_of_u64(mut code)
+}
+
+fn push_u32_of_u64(mut code: Vec<Op>) {
+  code.push(i64_const(32))
+  code.push(bare(I64_SHL))
+  code.push(i64_const(U32_TAG))
+  code.push(bare(I64_OR))
+}

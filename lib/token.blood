@@ -1,0 +1,94 @@
+namespace stellar.sdk
+
+/// What every token can do, as SEP-41 describes it, whether it is an asset of the network
+/// or a contract of its own. To pay with one:
+///
+///     provide { stellar.sdk.Token.At(token) } { stellar.sdk.Token.transfer(from, to.to_muxed(), amount) }
+@derive(Contract)
+pub service Token {
+  /// How much `spender` can still take from `from`.
+  fn allowance(from: Address, spender: Address) -> I128
+
+  /// Lets `spender` take up to `amount` from `from`, until the ledger `live_until_ledger`.
+  fn approve(from: Address, spender: Address, amount: I128, live_until_ledger: u32)
+
+  /// How much `id` has.
+  fn balance(id: Address) -> I128
+
+  fn transfer(from: Address, to: MuxedAddress, amount: I128)
+
+  /// A transfer that `spender` makes, out of what `from` allows.
+  fn transfer_from(spender: Address, from: Address, to: Address, amount: I128)
+
+  /// Destroys `amount` of what `from` has.
+  fn burn(from: Address, amount: I128)
+
+  fn burn_from(spender: Address, from: Address, amount: I128)
+
+  /// How many digits of an amount are behind the point.
+  fn decimals() -> u32
+
+  fn name() -> stellar.sdk.String
+
+  /// The short name, like the sign of a currency.
+  fn symbol() -> stellar.sdk.String
+}
+
+/// Why an asset of the network says no. A token that is a contract of its own has errors of
+/// its own.
+@derive(Failure, Copy, Eq)
+pub enum AssetError {
+  /// The asset cannot do that, such as minting lumens, or freezing when the issuer has not said
+  /// beforehand that this can happen.
+  @Failure(code: 2) NotSupported
+  /// The asset has its contract already.
+  AlreadyMade
+  /// The signatures for an account are not enough.
+  @Failure(code: 5) Authentication
+  /// There is no such account.
+  NoAccount
+  /// An amount below zero.
+  @Failure(code: 8) NegativeAmount
+  /// More than was allowed, or an allowance whose end has passed or is too far away.
+  Allowance
+  /// More than there is, or more than there can be.
+  Balance
+  /// The one who has it cannot use it.
+  Frozen
+  /// More than a number of the ledger can hold.
+  Overflow
+  /// The account does not hold the asset yet: `trust` lets it.
+  NoTrustline
+  /// The account has not enough lumens to hold one more thing.
+  Reserve
+  /// The account holds as many things as it can.
+  TooMany
+}
+
+/// What an asset of the network can do as a contract, besides being a `Token`. Most of it
+/// is for its administrator, who is the issuer of the asset until `set_admin` names another
+/// one, such as a contract. Lumens have none.
+@derive(Contract)
+pub service Asset {
+  fn admin() -> Address
+
+  /// Makes `new_admin` the administrator.
+  fn set_admin(new_admin: Address)
+
+  /// Makes `amount` of the asset, for `to`.
+  fn mint(to: Address, amount: I128)
+
+  /// Takes `amount` from `from` and destroys it, if the issuer had said beforehand that
+  /// this can happen.
+  fn clawback(from: Address, amount: I128)
+
+  /// Whether `id` can use what it has.
+  fn authorized(id: Address) -> bool
+
+  /// Lets `id` use what it has, or not any more.
+  fn set_authorized(id: Address, authorize: bool)
+
+  /// Lets the account `addr` hold the asset, for which it has to agree. Does nothing if it can
+  /// already.
+  fn trust(addr: Address)
+}

@@ -1,0 +1,10 @@
+Package {
+  name: "stellar.client"
+  deps: [
+    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "xdr" } },
+    Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "tx" } },
+    Dep { name: "stellar.strkey", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "strkey" } },
+    Dep { name: "stellar.values", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "values" } }
+  ]
+  caps: [.Clock]
+}

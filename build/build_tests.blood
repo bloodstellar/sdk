@@ -1,0 +1,38 @@
+namespace stellar.build
+
+// not where the other packages build, so that nothing else is in there
+const FOLDER: str = "out/build-tests"
+
+test "the same source gives the same file" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    let first = build("counter", FOLDER)?
+    assert build("counter", FOLDER)? == first
+    let about = stellar.wasm.read_interface(first)?
+    assert about.function("increment") is .Some(_)
+    assert about.notes.any({ note => note.key == "bloodsdkver" && note.value == VERSION })
+    // what was needed on the way is gone
+    assert std.sys.Fs.list(FOLDER)?.is_empty()
+  }
+}
+
+test "a package that does not build says why" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    let told = try { "${build("no_contract_of_ours", FOLDER)?.len()} bytes" } catch { why => why.text }
+    assert told.starts_with("no_contract_of_ours does not compile:\nerror: ")
+  }
+}
+
+test "a linker that is too old is not used" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    std.sys.Fs.make_dir_all(FOLDER)?
+    let old = std.path.join(FOLDER, "../old-linker.sh")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(old), .ReadWriteCreateTrunc, 0o755)?
+    let written = try std.sys.Fs.write_all(file, std.bytes.of_str("#!/bin/sh\necho 'Ubuntu LLD 18.1.3'\n"))
+    std.sys.Fs.close(move file)?
+    written?
+    assert linker_release(old)? == .Some(18)
+    let told = ""
+    let _ = linker_release("no-such-linker") catch { Problem { text } => { told = text; .None } }
+    assert told.starts_with("cannot start `no-such-linker`: ")
+  }
+}

@@ -1,0 +1,85 @@
+namespace pool
+
+// a pool with 1,000 pears and 4,000 plums from Anna, and 500 of each in the hands of Ben
+fn market() -> stellar.testing.Stage needs { stellar.testing.Ground } fails { stellar.testing.Problem } {
+  let t = stellar.testing.start()?
+  for fruit in ["pear", "plum"] {
+    t.deploy(fruit, "token", "[\"@minter\", 0, \"$fruit\", \"$fruit\"]")?
+    let _ = t.call(fruit, "mint", r#"["@anna", 10000]"#)?
+    let _ = t.call(fruit, "mint", r#"["@ben", 500]"#)?
+  }
+  t.deploy("pool", "pool", r#"["@pear", "@plum"]"#)?
+  let _ = t.call("pool", "deposit", r#"["@anna", 1000, 4000, 1000]"#)?
+  t
+}
+
+test "whoever fills the pool gets shares" {
+  provide { stellar.testing.Local } {
+    let t = market()?
+    assert t.call("pool", "shares", r#"["@anna"]"#)? == r#""1000""#
+    // more plums than there are for these pears are left with Ben
+    assert t.call("pool", "deposit", r#"["@ben", 100, 500, 100]"#)? == r#""100""#
+    assert t.call("plum", "balance", r#"["@ben"]"#)? == r#""100""#
+    assert t.call("pool", "state", "[]")? == r#"{"first":"1100","second":"4400","shares":"1100"}"#
+    assert t.call("pool", "withdraw", r#"["@ben", 100, 100, 400]"#)? == r#"["100","400"]"#
+    assert t.call("plum", "balance", r#"["@ben"]"#)? == r#""500""#
+    assert t.refusal("pool", "withdraw", r#"["@ben", 1, 0, 0]"#)? == "Error.NotEnough"
+    assert t.refusal("pool", "deposit", r#"["@ben", 100, 100, 26]"#)? == "Error.TooLittle"
+    assert t.refusal("pool", "deposit", r#"["@ben", 0, 100, 0]"#)? == "Error.NotPositive"
+  }
+}
+
+test "the pool changes one token for the other" {
+  provide { stellar.testing.Local } {
+    let t = market()?
+    // 4000 * 99 / (1000 + 99)
+    assert t.call("pool", "swap", r#"["@ben", "First", 100, 360]"#)? == r#""360""#
+    assert t.events == [
+      r#""@pear" ["transfer","@ben","@pool"] {"amount":"100"}"#,
+      r#""@plum" ["transfer","@pool","@ben"] {"amount":"360"}"#,
+      r#""@pool" ["swap","@ben",["First"]] {"got":"360","paid":"100"}"#,
+    ]
+    assert t.call("pear", "balance", r#"["@ben"]"#)? == r#""400""#
+    assert t.call("plum", "balance", r#"["@ben"]"#)? == r#""860""#
+    assert t.call("pool", "swap", r#"["@ben", "Second", 360, 0]"#)? == r#""98""#
+    assert t.refusal("pool", "swap", r#"["@ben", "Second", 10, 100]"#)? == "Error.TooLittle"
+    assert t.refusal("pool", "swap", r#"["@ben", "Second", -10, 0]"#)? == "Error.NotPositive"
+    // what stayed of both changes is Anna's
+    assert t.call("pool", "withdraw", r#"["@anna", 1000, 0, 0]"#)? == r#"["1002","4000"]"#
+    assert t.call("pool", "state", "[]")? == r#"{"first":"0","second":"0","shares":"0"}"#
+  }
+}
+
+test "a token that does not pay stops the pool" {
+  provide { stellar.testing.Local } {
+    let t = market()?
+    let before = t.call("pool", "state", "[]")?
+    assert t.refusal("pool", "swap", r#"["@ben", "First", 501, 0]"#)? != ""
+    t.signers = .Some(["anna"])
+    assert t.refusal("pool", "swap", r#"["@ben", "First", 10, 0]"#)? == "@ben has to agree to this call, and does not sign it"
+    assert t.call("pool", "state", "[]")? == before
+  }
+}
+
+test "a pool of lumens and an asset of the network" {
+  provide { stellar.testing.Local } {
+    let t = stellar.testing.start()?
+    t.deploy_lumens("lumens")?
+    t.deploy_asset("euro", "EUR", "bank")?
+    // accounts say first that they want to hold an asset, and contracts just do
+    for who in ["anna", "ben"] { let _ = t.call("euro", "trust", "[\"@$who\"]")? }
+    let _ = t.call("euro", "mint", r#"["@anna", 4000]"#)?
+    t.deploy("pool", "pool", r#"["@lumens", "@euro"]"#)?
+    assert t.call("pool", "deposit", r#"["@anna", 1000, 4000, 0]"#)? == r#""1000""#
+    assert t.call("pool", "swap", r#"["@ben", "First", 1000, 1996]"#)? == r#""1996""#
+    assert t.events == [
+      r#""@lumens" ["transfer","@ben","@pool","native"] "1000""#,
+      r#""@euro" ["transfer","@pool","@ben","EUR:@bank"] "1996""#,
+      r#""@pool" ["swap","@ben",["First"]] {"got":"1996","paid":"1000"}"#,
+    ]
+    // the bank can still say who uses its euros
+    let _ = t.call("euro", "set_authorized", r#"["@ben", false]"#)?
+    assert t.refusal("pool", "swap", r#"["@ben", "First", 10, 0]"#)? == "error 11 of the contract"
+    assert t.call("euro", "balance", r#"["@pool"]"#)? == r#""2004""#
+  }
+}

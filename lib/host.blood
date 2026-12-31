@@ -1,0 +1,467 @@
+// Written by tools/host.py from the interface file inside the official
+// soroban-env-common crate, version 30.0.0.
+namespace stellar.sdk
+
+/// Everything that a contract can ask of its host, by the official names.
+/// Contracts use it through the services below.
+pub extern service Host {
+  /// Keeps a part of the description of the contract in its file. The program
+  /// that finishes the file takes it out again.
+  fn describe(entry: [u8]) -> u64 = "stellar_describe"
+
+  fn log_from_linear_memory(msg: [u8], vals: [u64]) -> u64 = "stellar_x__"
+  fn obj_cmp(a: u64, b: u64) -> i64 = "stellar_x_0"
+  fn contract_event(topics: u64, data: u64) -> u64 = "stellar_x_1"
+  fn get_ledger_version() -> u64 = "stellar_x_2"
+  fn get_ledger_sequence() -> u64 = "stellar_x_3"
+  fn get_ledger_timestamp() -> u64 = "stellar_x_4"
+  fn fail_with_error(error: u64) -> u64 = "stellar_x_5"
+  fn get_ledger_network_id() -> u64 = "stellar_x_6"
+  fn get_current_contract_address() -> u64 = "stellar_x_7"
+  fn get_max_live_until_ledger() -> u64 = "stellar_x_8"
+  fn obj_from_u64(v: u64) -> u64 = "stellar_i__"
+  fn obj_to_u64(obj: u64) -> u64 = "stellar_i_0"
+  fn obj_from_i64(v: i64) -> u64 = "stellar_i_1"
+  fn obj_to_i64(obj: u64) -> i64 = "stellar_i_2"
+  fn obj_from_u128_pieces(hi: u64, lo: u64) -> u64 = "stellar_i_3"
+  fn obj_to_u128_lo64(obj: u64) -> u64 = "stellar_i_4"
+  fn obj_to_u128_hi64(obj: u64) -> u64 = "stellar_i_5"
+  fn obj_from_i128_pieces(hi: i64, lo: u64) -> u64 = "stellar_i_6"
+  fn obj_to_i128_lo64(obj: u64) -> u64 = "stellar_i_7"
+  fn obj_to_i128_hi64(obj: u64) -> i64 = "stellar_i_8"
+  fn obj_from_u256_pieces(hi_hi: u64, hi_lo: u64, lo_hi: u64, lo_lo: u64) -> u64 = "stellar_i_9"
+  fn u256_val_from_be_bytes(bytes: u64) -> u64 = "stellar_i_a"
+  fn u256_val_to_be_bytes(val: u64) -> u64 = "stellar_i_b"
+  fn obj_to_u256_hi_hi(obj: u64) -> u64 = "stellar_i_c"
+  fn obj_to_u256_hi_lo(obj: u64) -> u64 = "stellar_i_d"
+  fn obj_to_u256_lo_hi(obj: u64) -> u64 = "stellar_i_e"
+  fn obj_to_u256_lo_lo(obj: u64) -> u64 = "stellar_i_f"
+  fn obj_from_i256_pieces(hi_hi: i64, hi_lo: u64, lo_hi: u64, lo_lo: u64) -> u64 = "stellar_i_g"
+  fn i256_val_from_be_bytes(bytes: u64) -> u64 = "stellar_i_h"
+  fn i256_val_to_be_bytes(val: u64) -> u64 = "stellar_i_i"
+  fn obj_to_i256_hi_hi(obj: u64) -> i64 = "stellar_i_j"
+  fn obj_to_i256_hi_lo(obj: u64) -> u64 = "stellar_i_k"
+  fn obj_to_i256_lo_hi(obj: u64) -> u64 = "stellar_i_l"
+  fn obj_to_i256_lo_lo(obj: u64) -> u64 = "stellar_i_m"
+  fn u256_add(lhs: u64, rhs: u64) -> u64 = "stellar_i_n"
+  fn u256_sub(lhs: u64, rhs: u64) -> u64 = "stellar_i_o"
+  fn u256_mul(lhs: u64, rhs: u64) -> u64 = "stellar_i_p"
+  fn u256_div(lhs: u64, rhs: u64) -> u64 = "stellar_i_q"
+  fn u256_rem_euclid(lhs: u64, rhs: u64) -> u64 = "stellar_i_r"
+  fn u256_pow(lhs: u64, rhs: u64) -> u64 = "stellar_i_s"
+  fn u256_shl(lhs: u64, rhs: u64) -> u64 = "stellar_i_t"
+  fn u256_shr(lhs: u64, rhs: u64) -> u64 = "stellar_i_u"
+  fn i256_add(lhs: u64, rhs: u64) -> u64 = "stellar_i_v"
+  fn i256_sub(lhs: u64, rhs: u64) -> u64 = "stellar_i_w"
+  fn i256_mul(lhs: u64, rhs: u64) -> u64 = "stellar_i_x"
+  fn i256_div(lhs: u64, rhs: u64) -> u64 = "stellar_i_y"
+  fn i256_rem_euclid(lhs: u64, rhs: u64) -> u64 = "stellar_i_z"
+  fn i256_pow(lhs: u64, rhs: u64) -> u64 = "stellar_i_A"
+  fn i256_shl(lhs: u64, rhs: u64) -> u64 = "stellar_i_B"
+  fn i256_shr(lhs: u64, rhs: u64) -> u64 = "stellar_i_C"
+  fn timepoint_obj_from_u64(v: u64) -> u64 = "stellar_i_D"
+  fn timepoint_obj_to_u64(obj: u64) -> u64 = "stellar_i_E"
+  fn duration_obj_from_u64(v: u64) -> u64 = "stellar_i_F"
+  fn duration_obj_to_u64(obj: u64) -> u64 = "stellar_i_G"
+  fn u256_checked_add(lhs: u64, rhs: u64) -> u64 = "stellar_i_H"
+  fn u256_checked_sub(lhs: u64, rhs: u64) -> u64 = "stellar_i_I"
+  fn u256_checked_mul(lhs: u64, rhs: u64) -> u64 = "stellar_i_J"
+  fn u256_checked_pow(lhs: u64, rhs: u64) -> u64 = "stellar_i_K"
+  fn i256_checked_add(lhs: u64, rhs: u64) -> u64 = "stellar_i_L"
+  fn i256_checked_sub(lhs: u64, rhs: u64) -> u64 = "stellar_i_M"
+  fn i256_checked_mul(lhs: u64, rhs: u64) -> u64 = "stellar_i_N"
+  fn i256_checked_pow(lhs: u64, rhs: u64) -> u64 = "stellar_i_O"
+  fn map_new() -> u64 = "stellar_m__"
+  fn map_put(m: u64, k: u64, v: u64) -> u64 = "stellar_m_0"
+  fn map_get(m: u64, k: u64) -> u64 = "stellar_m_1"
+  fn map_del(m: u64, k: u64) -> u64 = "stellar_m_2"
+  fn map_len(m: u64) -> u64 = "stellar_m_3"
+  fn map_has(m: u64, k: u64) -> u64 = "stellar_m_4"
+  fn map_key_by_pos(m: u64, i: u64) -> u64 = "stellar_m_5"
+  fn map_val_by_pos(m: u64, i: u64) -> u64 = "stellar_m_6"
+  fn map_keys(m: u64) -> u64 = "stellar_m_7"
+  fn map_values(m: u64) -> u64 = "stellar_m_8"
+  fn map_new_from_linear_memory(vals: [u64], names: [u8]) -> u64 = "stellar_m_9"
+  fn map_unpack_to_linear_memory(m: u64, mut vals: [u64], names: [u8]) -> u64 = "stellar_m_a"
+  fn sparse_map_new_from_linear_memory(vals: [u64], names: [u8]) -> u64 = "stellar_m_b"
+  fn sparse_map_unpack_to_linear_memory(m: u64, mut vals: [u64], names: [u8]) -> u64 = "stellar_m_c"
+  fn vec_new() -> u64 = "stellar_v__"
+  fn vec_put(v: u64, i: u64, x: u64) -> u64 = "stellar_v_0"
+  fn vec_get(v: u64, i: u64) -> u64 = "stellar_v_1"
+  fn vec_del(v: u64, i: u64) -> u64 = "stellar_v_2"
+  fn vec_len(v: u64) -> u64 = "stellar_v_3"
+  fn vec_push_front(v: u64, x: u64) -> u64 = "stellar_v_4"
+  fn vec_pop_front(v: u64) -> u64 = "stellar_v_5"
+  fn vec_push_back(v: u64, x: u64) -> u64 = "stellar_v_6"
+  fn vec_pop_back(v: u64) -> u64 = "stellar_v_7"
+  fn vec_front(v: u64) -> u64 = "stellar_v_8"
+  fn vec_back(v: u64) -> u64 = "stellar_v_9"
+  fn vec_insert(v: u64, i: u64, x: u64) -> u64 = "stellar_v_a"
+  fn vec_append(v1: u64, v2: u64) -> u64 = "stellar_v_b"
+  fn vec_slice(v: u64, start: u64, end: u64) -> u64 = "stellar_v_c"
+  fn vec_first_index_of(v: u64, x: u64) -> u64 = "stellar_v_d"
+  fn vec_last_index_of(v: u64, x: u64) -> u64 = "stellar_v_e"
+  fn vec_binary_search(v: u64, x: u64) -> u64 = "stellar_v_f"
+  fn vec_new_from_linear_memory(vals: [u64]) -> u64 = "stellar_v_g"
+  fn vec_unpack_to_linear_memory(v: u64, mut vals: [u64]) -> u64 = "stellar_v_h"
+  fn put_contract_data(k: u64, v: u64, t: u64) -> u64 = "stellar_l__"
+  fn has_contract_data(k: u64, t: u64) -> u64 = "stellar_l_0"
+  fn get_contract_data(k: u64, t: u64) -> u64 = "stellar_l_1"
+  fn del_contract_data(k: u64, t: u64) -> u64 = "stellar_l_2"
+  fn create_contract(deployer: u64, wasm_hash: u64, salt: u64) -> u64 = "stellar_l_3"
+  fn create_asset_contract(serialized_asset: u64) -> u64 = "stellar_l_4"
+  fn upload_wasm(wasm: u64) -> u64 = "stellar_l_5"
+  fn update_current_contract_wasm(hash: u64) -> u64 = "stellar_l_6"
+  fn extend_contract_data_ttl(k: u64, t: u64, threshold: u64, extend_to: u64) -> u64 = "stellar_l_7"
+  fn extend_current_contract_instance_and_code_ttl(threshold: u64, extend_to: u64) -> u64 = "stellar_l_8"
+  fn extend_contract_instance_and_code_ttl(contract: u64, threshold: u64, extend_to: u64) -> u64 = "stellar_l_9"
+  fn get_contract_id(deployer: u64, salt: u64) -> u64 = "stellar_l_a"
+  fn get_asset_contract_id(serialized_asset: u64) -> u64 = "stellar_l_b"
+  fn extend_contract_instance_ttl(contract: u64, threshold: u64, extend_to: u64) -> u64 = "stellar_l_c"
+  fn extend_contract_code_ttl(contract: u64, threshold: u64, extend_to: u64) -> u64 = "stellar_l_d"
+  fn create_contract_with_constructor(deployer: u64, wasm_hash: u64, salt: u64, constructor_args: u64) -> u64 = "stellar_l_e"
+  fn extend_contract_data_ttl_v2(k: u64, t: u64, extend_to: u64, min_extension: u64, max_extension: u64) -> u64 = "stellar_l_f"
+  fn extend_contract_instance_and_code_ttl_v2(contract: u64, extension_scope: u64, extend_to: u64, min_extension: u64, max_extension: u64) -> u64 = "stellar_l_g"
+  fn create_executable_tag(tag_string: u64) -> u64 = "stellar_l_h"
+  fn create_external_ref_contract(deployer: u64, executable_owner: u64, tag: u64, salt: u64, constructor_args: u64) -> u64 = "stellar_l_i"
+  fn update_current_contract_executable_ref(executable_owner: u64, tag: u64) -> u64 = "stellar_l_j"
+  fn call(contract: u64, func: u64, args: u64) -> u64 = "stellar_d__"
+  fn try_call(contract: u64, func: u64, args: u64) -> u64 = "stellar_d_0"
+  fn serialize_to_bytes(v: u64) -> u64 = "stellar_b__"
+  fn deserialize_from_bytes(b: u64) -> u64 = "stellar_b_0"
+  fn bytes_copy_to_linear_memory(b: u64, b_pos: u64, mut out: [u8]) -> u64 = "stellar_b_1"
+  fn bytes_copy_from_linear_memory(b: u64, b_pos: u64, bytes: [u8]) -> u64 = "stellar_b_2"
+  fn bytes_new_from_linear_memory(bytes: [u8]) -> u64 = "stellar_b_3"
+  fn bytes_new() -> u64 = "stellar_b_4"
+  fn bytes_put(b: u64, i: u64, u: u64) -> u64 = "stellar_b_5"
+  fn bytes_get(b: u64, i: u64) -> u64 = "stellar_b_6"
+  fn bytes_del(b: u64, i: u64) -> u64 = "stellar_b_7"
+  fn bytes_len(b: u64) -> u64 = "stellar_b_8"
+  fn bytes_push(b: u64, u: u64) -> u64 = "stellar_b_9"
+  fn bytes_pop(b: u64) -> u64 = "stellar_b_a"
+  fn bytes_front(b: u64) -> u64 = "stellar_b_b"
+  fn bytes_back(b: u64) -> u64 = "stellar_b_c"
+  fn bytes_insert(b: u64, i: u64, u: u64) -> u64 = "stellar_b_d"
+  fn bytes_append(b1: u64, b2: u64) -> u64 = "stellar_b_e"
+  fn bytes_slice(b: u64, start: u64, end: u64) -> u64 = "stellar_b_f"
+  fn string_copy_to_linear_memory(s: u64, s_pos: u64, mut out: [u8]) -> u64 = "stellar_b_g"
+  fn symbol_copy_to_linear_memory(s: u64, s_pos: u64, mut out: [u8]) -> u64 = "stellar_b_h"
+  fn string_new_from_linear_memory(bytes: [u8]) -> u64 = "stellar_b_i"
+  fn symbol_new_from_linear_memory(bytes: [u8]) -> u64 = "stellar_b_j"
+  fn string_len(s: u64) -> u64 = "stellar_b_k"
+  fn symbol_len(s: u64) -> u64 = "stellar_b_l"
+  fn symbol_index_in_linear_memory(sym: u64, count: u64, names: [u8]) -> u64 = "stellar_b_m"
+  fn string_to_bytes(s: u64) -> u64 = "stellar_b_n"
+  fn bytes_to_string(bytes: u64) -> u64 = "stellar_b_o"
+  fn compute_hash_sha256(x: u64) -> u64 = "stellar_c__"
+  fn verify_sig_ed25519(k: u64, x: u64, s: u64) -> u64 = "stellar_c_0"
+  fn compute_hash_keccak256(x: u64) -> u64 = "stellar_c_1"
+  fn recover_key_ecdsa_secp256k1(msg_digest: u64, signature: u64, recovery_id: u64) -> u64 = "stellar_c_2"
+  fn verify_sig_ecdsa_secp256r1(public_key: u64, msg_digest: u64, signature: u64) -> u64 = "stellar_c_3"
+  fn bls12_381_check_g1_is_in_subgroup(point: u64) -> u64 = "stellar_c_4"
+  fn bls12_381_g1_add(point1: u64, point2: u64) -> u64 = "stellar_c_5"
+  fn bls12_381_g1_mul(point: u64, scalar: u64) -> u64 = "stellar_c_6"
+  fn bls12_381_g1_msm(vp: u64, vs: u64) -> u64 = "stellar_c_7"
+  fn bls12_381_map_fp_to_g1(fp: u64) -> u64 = "stellar_c_8"
+  fn bls12_381_hash_to_g1(msg: u64, dst: u64) -> u64 = "stellar_c_9"
+  fn bls12_381_check_g2_is_in_subgroup(point: u64) -> u64 = "stellar_c_a"
+  fn bls12_381_g2_add(point1: u64, point2: u64) -> u64 = "stellar_c_b"
+  fn bls12_381_g2_mul(point: u64, scalar: u64) -> u64 = "stellar_c_c"
+  fn bls12_381_g2_msm(vp: u64, vs: u64) -> u64 = "stellar_c_d"
+  fn bls12_381_map_fp2_to_g2(fp2: u64) -> u64 = "stellar_c_e"
+  fn bls12_381_hash_to_g2(msg: u64, dst: u64) -> u64 = "stellar_c_f"
+  fn bls12_381_multi_pairing_check(vp1: u64, vp2: u64) -> u64 = "stellar_c_g"
+  fn bls12_381_fr_add(lhs: u64, rhs: u64) -> u64 = "stellar_c_h"
+  fn bls12_381_fr_sub(lhs: u64, rhs: u64) -> u64 = "stellar_c_i"
+  fn bls12_381_fr_mul(lhs: u64, rhs: u64) -> u64 = "stellar_c_j"
+  fn bls12_381_fr_pow(lhs: u64, rhs: u64) -> u64 = "stellar_c_k"
+  fn bls12_381_fr_inv(lhs: u64) -> u64 = "stellar_c_l"
+  fn bn254_g1_add(point1: u64, point2: u64) -> u64 = "stellar_c_m"
+  fn bn254_g1_mul(point: u64, scalar: u64) -> u64 = "stellar_c_n"
+  fn bn254_multi_pairing_check(vp1: u64, vp2: u64) -> u64 = "stellar_c_o"
+  fn poseidon_permutation(input: u64, field: u64, t: u64, d: u64, rounds_f: u64, rounds_p: u64, mds: u64, round_constants: u64) -> u64 = "stellar_c_p"
+  fn poseidon2_permutation(input: u64, field: u64, t: u64, d: u64, rounds_f: u64, rounds_p: u64, mat_internal_diag_m_1: u64, round_constants: u64) -> u64 = "stellar_c_q"
+  fn bn254_g1_msm(vp: u64, vs: u64) -> u64 = "stellar_c_r"
+  fn bn254_fr_add(lhs: u64, rhs: u64) -> u64 = "stellar_c_s"
+  fn bn254_fr_sub(lhs: u64, rhs: u64) -> u64 = "stellar_c_t"
+  fn bn254_fr_mul(lhs: u64, rhs: u64) -> u64 = "stellar_c_u"
+  fn bn254_fr_pow(lhs: u64, rhs: u64) -> u64 = "stellar_c_v"
+  fn bn254_fr_inv(lhs: u64) -> u64 = "stellar_c_w"
+  fn bls12_381_g1_is_on_curve(point: u64) -> u64 = "stellar_c_x"
+  fn bls12_381_g2_is_on_curve(point: u64) -> u64 = "stellar_c_y"
+  fn bn254_g1_is_on_curve(point: u64) -> u64 = "stellar_c_z"
+  fn verify_sig_ml_dsa_44(public_key: u64, msg: u64, signature: u64, context: u64) -> u64 = "stellar_c_A"
+  fn verify_sig_ml_dsa_65(public_key: u64, msg: u64, signature: u64, context: u64) -> u64 = "stellar_c_B"
+  fn verify_sig_ml_dsa_87(public_key: u64, msg: u64, signature: u64, context: u64) -> u64 = "stellar_c_C"
+  fn require_auth_for_args(address: u64, args: u64) -> u64 = "stellar_a__"
+  fn require_auth(address: u64) -> u64 = "stellar_a_0"
+  fn strkey_to_address(strkey: u64) -> u64 = "stellar_a_1"
+  fn address_to_strkey(address: u64) -> u64 = "stellar_a_2"
+  fn authorize_as_curr_contract(auth_entires: u64) -> u64 = "stellar_a_3"
+  fn get_address_from_muxed_address(muxed_address: u64) -> u64 = "stellar_a_4"
+  fn get_id_from_muxed_address(muxed_address: u64) -> u64 = "stellar_a_5"
+  fn get_address_executable(address: u64) -> u64 = "stellar_a_6"
+  fn strkey_to_muxed_address(strkey: u64) -> u64 = "stellar_a_7"
+  fn muxed_address_to_strkey(address: u64) -> u64 = "stellar_a_8"
+  fn get_delegated_signers_for_current_auth_check() -> u64 = "stellar_a_9"
+  fn delegate_account_auth(address: u64) -> u64 = "stellar_a_a"
+  fn prng_reseed(seed: u64) -> u64 = "stellar_p__"
+  fn prng_bytes_new(length: u64) -> u64 = "stellar_p_0"
+  fn prng_u64_in_inclusive_range(lo: u64, hi: u64) -> u64 = "stellar_p_1"
+  fn prng_vec_shuffle(v: u64) -> u64 = "stellar_p_2"
+}
+
+/// What the host does with values: numbers, texts, bytes, lists and maps, which can be
+/// made, read and compared, but not kept. The types of this library are the comfortable
+/// way to it.
+///
+/// The names are those of the official interface, in which each function is explained.
+/// Where that one takes a position in memory, this one takes a slice.
+pub service Env {
+  /// Keeps a part of the description of the contract in its file.
+  fn describe(entry: [u8])
+  fn log_from_linear_memory(msg: [u8], vals: [u64]) -> u64
+  fn obj_cmp(a: u64, b: u64) -> i64
+  fn fail_with_error(error: u64) -> u64
+  fn obj_from_u64(v: u64) -> u64
+  fn obj_to_u64(obj: u64) -> u64
+  fn obj_from_i64(v: i64) -> u64
+  fn obj_to_i64(obj: u64) -> i64
+  fn obj_from_u128_pieces(hi: u64, lo: u64) -> u64
+  fn obj_to_u128_lo64(obj: u64) -> u64
+  fn obj_to_u128_hi64(obj: u64) -> u64
+  fn obj_from_i128_pieces(hi: i64, lo: u64) -> u64
+  fn obj_to_i128_lo64(obj: u64) -> u64
+  fn obj_to_i128_hi64(obj: u64) -> i64
+  fn obj_from_u256_pieces(hi_hi: u64, hi_lo: u64, lo_hi: u64, lo_lo: u64) -> u64
+  fn u256_val_from_be_bytes(bytes: u64) -> u64
+  fn u256_val_to_be_bytes(val: u64) -> u64
+  fn obj_to_u256_hi_hi(obj: u64) -> u64
+  fn obj_to_u256_hi_lo(obj: u64) -> u64
+  fn obj_to_u256_lo_hi(obj: u64) -> u64
+  fn obj_to_u256_lo_lo(obj: u64) -> u64
+  fn obj_from_i256_pieces(hi_hi: i64, hi_lo: u64, lo_hi: u64, lo_lo: u64) -> u64
+  fn i256_val_from_be_bytes(bytes: u64) -> u64
+  fn i256_val_to_be_bytes(val: u64) -> u64
+  fn obj_to_i256_hi_hi(obj: u64) -> i64
+  fn obj_to_i256_hi_lo(obj: u64) -> u64
+  fn obj_to_i256_lo_hi(obj: u64) -> u64
+  fn obj_to_i256_lo_lo(obj: u64) -> u64
+  fn u256_add(lhs: u64, rhs: u64) -> u64
+  fn u256_sub(lhs: u64, rhs: u64) -> u64
+  fn u256_mul(lhs: u64, rhs: u64) -> u64
+  fn u256_div(lhs: u64, rhs: u64) -> u64
+  fn u256_rem_euclid(lhs: u64, rhs: u64) -> u64
+  fn u256_pow(lhs: u64, rhs: u64) -> u64
+  fn u256_shl(lhs: u64, rhs: u64) -> u64
+  fn u256_shr(lhs: u64, rhs: u64) -> u64
+  fn i256_add(lhs: u64, rhs: u64) -> u64
+  fn i256_sub(lhs: u64, rhs: u64) -> u64
+  fn i256_mul(lhs: u64, rhs: u64) -> u64
+  fn i256_div(lhs: u64, rhs: u64) -> u64
+  fn i256_rem_euclid(lhs: u64, rhs: u64) -> u64
+  fn i256_pow(lhs: u64, rhs: u64) -> u64
+  fn i256_shl(lhs: u64, rhs: u64) -> u64
+  fn i256_shr(lhs: u64, rhs: u64) -> u64
+  fn timepoint_obj_from_u64(v: u64) -> u64
+  fn timepoint_obj_to_u64(obj: u64) -> u64
+  fn duration_obj_from_u64(v: u64) -> u64
+  fn duration_obj_to_u64(obj: u64) -> u64
+  fn u256_checked_add(lhs: u64, rhs: u64) -> u64
+  fn u256_checked_sub(lhs: u64, rhs: u64) -> u64
+  fn u256_checked_mul(lhs: u64, rhs: u64) -> u64
+  fn u256_checked_pow(lhs: u64, rhs: u64) -> u64
+  fn i256_checked_add(lhs: u64, rhs: u64) -> u64
+  fn i256_checked_sub(lhs: u64, rhs: u64) -> u64
+  fn i256_checked_mul(lhs: u64, rhs: u64) -> u64
+  fn i256_checked_pow(lhs: u64, rhs: u64) -> u64
+  fn map_new() -> u64
+  fn map_put(m: u64, k: u64, v: u64) -> u64
+  fn map_get(m: u64, k: u64) -> u64
+  fn map_del(m: u64, k: u64) -> u64
+  fn map_len(m: u64) -> u64
+  fn map_has(m: u64, k: u64) -> u64
+  fn map_key_by_pos(m: u64, i: u64) -> u64
+  fn map_val_by_pos(m: u64, i: u64) -> u64
+  fn map_keys(m: u64) -> u64
+  fn map_values(m: u64) -> u64
+  fn map_new_from_linear_memory(vals: [u64], names: [u8]) -> u64
+  fn map_unpack_to_linear_memory(m: u64, mut vals: [u64], names: [u8]) -> u64
+  fn sparse_map_new_from_linear_memory(vals: [u64], names: [u8]) -> u64
+  fn sparse_map_unpack_to_linear_memory(m: u64, mut vals: [u64], names: [u8]) -> u64
+  fn vec_new() -> u64
+  fn vec_put(v: u64, i: u64, x: u64) -> u64
+  fn vec_get(v: u64, i: u64) -> u64
+  fn vec_del(v: u64, i: u64) -> u64
+  fn vec_len(v: u64) -> u64
+  fn vec_push_front(v: u64, x: u64) -> u64
+  fn vec_pop_front(v: u64) -> u64
+  fn vec_push_back(v: u64, x: u64) -> u64
+  fn vec_pop_back(v: u64) -> u64
+  fn vec_front(v: u64) -> u64
+  fn vec_back(v: u64) -> u64
+  fn vec_insert(v: u64, i: u64, x: u64) -> u64
+  fn vec_append(v1: u64, v2: u64) -> u64
+  fn vec_slice(v: u64, start: u64, end: u64) -> u64
+  fn vec_first_index_of(v: u64, x: u64) -> u64
+  fn vec_last_index_of(v: u64, x: u64) -> u64
+  fn vec_binary_search(v: u64, x: u64) -> u64
+  fn vec_new_from_linear_memory(vals: [u64]) -> u64
+  fn vec_unpack_to_linear_memory(v: u64, mut vals: [u64]) -> u64
+  fn serialize_to_bytes(v: u64) -> u64
+  fn deserialize_from_bytes(b: u64) -> u64
+  fn bytes_copy_to_linear_memory(b: u64, b_pos: u64, mut out: [u8]) -> u64
+  fn bytes_copy_from_linear_memory(b: u64, b_pos: u64, bytes: [u8]) -> u64
+  fn bytes_new_from_linear_memory(bytes: [u8]) -> u64
+  fn bytes_new() -> u64
+  fn bytes_put(b: u64, i: u64, u: u64) -> u64
+  fn bytes_get(b: u64, i: u64) -> u64
+  fn bytes_del(b: u64, i: u64) -> u64
+  fn bytes_len(b: u64) -> u64
+  fn bytes_push(b: u64, u: u64) -> u64
+  fn bytes_pop(b: u64) -> u64
+  fn bytes_front(b: u64) -> u64
+  fn bytes_back(b: u64) -> u64
+  fn bytes_insert(b: u64, i: u64, u: u64) -> u64
+  fn bytes_append(b1: u64, b2: u64) -> u64
+  fn bytes_slice(b: u64, start: u64, end: u64) -> u64
+  fn string_copy_to_linear_memory(s: u64, s_pos: u64, mut out: [u8]) -> u64
+  fn symbol_copy_to_linear_memory(s: u64, s_pos: u64, mut out: [u8]) -> u64
+  fn string_new_from_linear_memory(bytes: [u8]) -> u64
+  fn symbol_new_from_linear_memory(bytes: [u8]) -> u64
+  fn string_len(s: u64) -> u64
+  fn symbol_len(s: u64) -> u64
+  fn symbol_index_in_linear_memory(sym: u64, count: u64, names: [u8]) -> u64
+  fn string_to_bytes(s: u64) -> u64
+  fn bytes_to_string(bytes: u64) -> u64
+  fn strkey_to_address(strkey: u64) -> u64
+  fn address_to_strkey(address: u64) -> u64
+  fn get_address_from_muxed_address(muxed_address: u64) -> u64
+  fn get_id_from_muxed_address(muxed_address: u64) -> u64
+  fn strkey_to_muxed_address(strkey: u64) -> u64
+  fn muxed_address_to_strkey(address: u64) -> u64
+}
+
+pub layer Env.Live: Env needs { Host } {
+  fn describe(entry: [u8]) { let _ = Host.describe(entry) }
+  fn log_from_linear_memory(msg: [u8], vals: [u64]) -> u64 { Host.log_from_linear_memory(msg, vals) }
+  fn obj_cmp(a: u64, b: u64) -> i64 { Host.obj_cmp(a, b) }
+  fn fail_with_error(error: u64) -> u64 { Host.fail_with_error(error) }
+  fn obj_from_u64(v: u64) -> u64 { Host.obj_from_u64(v) }
+  fn obj_to_u64(obj: u64) -> u64 { Host.obj_to_u64(obj) }
+  fn obj_from_i64(v: i64) -> u64 { Host.obj_from_i64(v) }
+  fn obj_to_i64(obj: u64) -> i64 { Host.obj_to_i64(obj) }
+  fn obj_from_u128_pieces(hi: u64, lo: u64) -> u64 { Host.obj_from_u128_pieces(hi, lo) }
+  fn obj_to_u128_lo64(obj: u64) -> u64 { Host.obj_to_u128_lo64(obj) }
+  fn obj_to_u128_hi64(obj: u64) -> u64 { Host.obj_to_u128_hi64(obj) }
+  fn obj_from_i128_pieces(hi: i64, lo: u64) -> u64 { Host.obj_from_i128_pieces(hi, lo) }
+  fn obj_to_i128_lo64(obj: u64) -> u64 { Host.obj_to_i128_lo64(obj) }
+  fn obj_to_i128_hi64(obj: u64) -> i64 { Host.obj_to_i128_hi64(obj) }
+  fn obj_from_u256_pieces(hi_hi: u64, hi_lo: u64, lo_hi: u64, lo_lo: u64) -> u64 { Host.obj_from_u256_pieces(hi_hi, hi_lo, lo_hi, lo_lo) }
+  fn u256_val_from_be_bytes(bytes: u64) -> u64 { Host.u256_val_from_be_bytes(bytes) }
+  fn u256_val_to_be_bytes(val: u64) -> u64 { Host.u256_val_to_be_bytes(val) }
+  fn obj_to_u256_hi_hi(obj: u64) -> u64 { Host.obj_to_u256_hi_hi(obj) }
+  fn obj_to_u256_hi_lo(obj: u64) -> u64 { Host.obj_to_u256_hi_lo(obj) }
+  fn obj_to_u256_lo_hi(obj: u64) -> u64 { Host.obj_to_u256_lo_hi(obj) }
+  fn obj_to_u256_lo_lo(obj: u64) -> u64 { Host.obj_to_u256_lo_lo(obj) }
+  fn obj_from_i256_pieces(hi_hi: i64, hi_lo: u64, lo_hi: u64, lo_lo: u64) -> u64 { Host.obj_from_i256_pieces(hi_hi, hi_lo, lo_hi, lo_lo) }
+  fn i256_val_from_be_bytes(bytes: u64) -> u64 { Host.i256_val_from_be_bytes(bytes) }
+  fn i256_val_to_be_bytes(val: u64) -> u64 { Host.i256_val_to_be_bytes(val) }
+  fn obj_to_i256_hi_hi(obj: u64) -> i64 { Host.obj_to_i256_hi_hi(obj) }
+  fn obj_to_i256_hi_lo(obj: u64) -> u64 { Host.obj_to_i256_hi_lo(obj) }
+  fn obj_to_i256_lo_hi(obj: u64) -> u64 { Host.obj_to_i256_lo_hi(obj) }
+  fn obj_to_i256_lo_lo(obj: u64) -> u64 { Host.obj_to_i256_lo_lo(obj) }
+  fn u256_add(lhs: u64, rhs: u64) -> u64 { Host.u256_add(lhs, rhs) }
+  fn u256_sub(lhs: u64, rhs: u64) -> u64 { Host.u256_sub(lhs, rhs) }
+  fn u256_mul(lhs: u64, rhs: u64) -> u64 { Host.u256_mul(lhs, rhs) }
+  fn u256_div(lhs: u64, rhs: u64) -> u64 { Host.u256_div(lhs, rhs) }
+  fn u256_rem_euclid(lhs: u64, rhs: u64) -> u64 { Host.u256_rem_euclid(lhs, rhs) }
+  fn u256_pow(lhs: u64, rhs: u64) -> u64 { Host.u256_pow(lhs, rhs) }
+  fn u256_shl(lhs: u64, rhs: u64) -> u64 { Host.u256_shl(lhs, rhs) }
+  fn u256_shr(lhs: u64, rhs: u64) -> u64 { Host.u256_shr(lhs, rhs) }
+  fn i256_add(lhs: u64, rhs: u64) -> u64 { Host.i256_add(lhs, rhs) }
+  fn i256_sub(lhs: u64, rhs: u64) -> u64 { Host.i256_sub(lhs, rhs) }
+  fn i256_mul(lhs: u64, rhs: u64) -> u64 { Host.i256_mul(lhs, rhs) }
+  fn i256_div(lhs: u64, rhs: u64) -> u64 { Host.i256_div(lhs, rhs) }
+  fn i256_rem_euclid(lhs: u64, rhs: u64) -> u64 { Host.i256_rem_euclid(lhs, rhs) }
+  fn i256_pow(lhs: u64, rhs: u64) -> u64 { Host.i256_pow(lhs, rhs) }
+  fn i256_shl(lhs: u64, rhs: u64) -> u64 { Host.i256_shl(lhs, rhs) }
+  fn i256_shr(lhs: u64, rhs: u64) -> u64 { Host.i256_shr(lhs, rhs) }
+  fn timepoint_obj_from_u64(v: u64) -> u64 { Host.timepoint_obj_from_u64(v) }
+  fn timepoint_obj_to_u64(obj: u64) -> u64 { Host.timepoint_obj_to_u64(obj) }
+  fn duration_obj_from_u64(v: u64) -> u64 { Host.duration_obj_from_u64(v) }
+  fn duration_obj_to_u64(obj: u64) -> u64 { Host.duration_obj_to_u64(obj) }
+  fn u256_checked_add(lhs: u64, rhs: u64) -> u64 { Host.u256_checked_add(lhs, rhs) }
+  fn u256_checked_sub(lhs: u64, rhs: u64) -> u64 { Host.u256_checked_sub(lhs, rhs) }
+  fn u256_checked_mul(lhs: u64, rhs: u64) -> u64 { Host.u256_checked_mul(lhs, rhs) }
+  fn u256_checked_pow(lhs: u64, rhs: u64) -> u64 { Host.u256_checked_pow(lhs, rhs) }
+  fn i256_checked_add(lhs: u64, rhs: u64) -> u64 { Host.i256_checked_add(lhs, rhs) }
+  fn i256_checked_sub(lhs: u64, rhs: u64) -> u64 { Host.i256_checked_sub(lhs, rhs) }
+  fn i256_checked_mul(lhs: u64, rhs: u64) -> u64 { Host.i256_checked_mul(lhs, rhs) }
+  fn i256_checked_pow(lhs: u64, rhs: u64) -> u64 { Host.i256_checked_pow(lhs, rhs) }
+  fn map_new() -> u64 { Host.map_new() }
+  fn map_put(m: u64, k: u64, v: u64) -> u64 { Host.map_put(m, k, v) }
+  fn map_get(m: u64, k: u64) -> u64 { Host.map_get(m, k) }
+  fn map_del(m: u64, k: u64) -> u64 { Host.map_del(m, k) }
+  fn map_len(m: u64) -> u64 { Host.map_len(m) }
+  fn map_has(m: u64, k: u64) -> u64 { Host.map_has(m, k) }
+  fn map_key_by_pos(m: u64, i: u64) -> u64 { Host.map_key_by_pos(m, i) }
+  fn map_val_by_pos(m: u64, i: u64) -> u64 { Host.map_val_by_pos(m, i) }
+  fn map_keys(m: u64) -> u64 { Host.map_keys(m) }
+  fn map_values(m: u64) -> u64 { Host.map_values(m) }
+  fn map_new_from_linear_memory(vals: [u64], names: [u8]) -> u64 { Host.map_new_from_linear_memory(vals, names) }
+  fn map_unpack_to_linear_memory(m: u64, mut vals: [u64], names: [u8]) -> u64 { Host.map_unpack_to_linear_memory(m, mut vals, names) }
+  fn sparse_map_new_from_linear_memory(vals: [u64], names: [u8]) -> u64 { Host.sparse_map_new_from_linear_memory(vals, names) }
+  fn sparse_map_unpack_to_linear_memory(m: u64, mut vals: [u64], names: [u8]) -> u64 { Host.sparse_map_unpack_to_linear_memory(m, mut vals, names) }
+  fn vec_new() -> u64 { Host.vec_new() }
+  fn vec_put(v: u64, i: u64, x: u64) -> u64 { Host.vec_put(v, i, x) }
+  fn vec_get(v: u64, i: u64) -> u64 { Host.vec_get(v, i) }
+  fn vec_del(v: u64, i: u64) -> u64 { Host.vec_del(v, i) }
+  fn vec_len(v: u64) -> u64 { Host.vec_len(v) }
+  fn vec_push_front(v: u64, x: u64) -> u64 { Host.vec_push_front(v, x) }
+  fn vec_pop_front(v: u64) -> u64 { Host.vec_pop_front(v) }
+  fn vec_push_back(v: u64, x: u64) -> u64 { Host.vec_push_back(v, x) }
+  fn vec_pop_back(v: u64) -> u64 { Host.vec_pop_back(v) }
+  fn vec_front(v: u64) -> u64 { Host.vec_front(v) }
+  fn vec_back(v: u64) -> u64 { Host.vec_back(v) }
+  fn vec_insert(v: u64, i: u64, x: u64) -> u64 { Host.vec_insert(v, i, x) }
+  fn vec_append(v1: u64, v2: u64) -> u64 { Host.vec_append(v1, v2) }
+  fn vec_slice(v: u64, start: u64, end: u64) -> u64 { Host.vec_slice(v, start, end) }
+  fn vec_first_index_of(v: u64, x: u64) -> u64 { Host.vec_first_index_of(v, x) }
+  fn vec_last_index_of(v: u64, x: u64) -> u64 { Host.vec_last_index_of(v, x) }
+  fn vec_binary_search(v: u64, x: u64) -> u64 { Host.vec_binary_search(v, x) }
+  fn vec_new_from_linear_memory(vals: [u64]) -> u64 { Host.vec_new_from_linear_memory(vals) }
+  fn vec_unpack_to_linear_memory(v: u64, mut vals: [u64]) -> u64 { Host.vec_unpack_to_linear_memory(v, mut vals) }
+  fn serialize_to_bytes(v: u64) -> u64 { Host.serialize_to_bytes(v) }
+  fn deserialize_from_bytes(b: u64) -> u64 { Host.deserialize_from_bytes(b) }
+  fn bytes_copy_to_linear_memory(b: u64, b_pos: u64, mut out: [u8]) -> u64 { Host.bytes_copy_to_linear_memory(b, b_pos, mut out) }
+  fn bytes_copy_from_linear_memory(b: u64, b_pos: u64, bytes: [u8]) -> u64 { Host.bytes_copy_from_linear_memory(b, b_pos, bytes) }
+  fn bytes_new_from_linear_memory(bytes: [u8]) -> u64 { Host.bytes_new_from_linear_memory(bytes) }
+  fn bytes_new() -> u64 { Host.bytes_new() }
+  fn bytes_put(b: u64, i: u64, u: u64) -> u64 { Host.bytes_put(b, i, u) }
+  fn bytes_get(b: u64, i: u64) -> u64 { Host.bytes_get(b, i) }
+  fn bytes_del(b: u64, i: u64) -> u64 { Host.bytes_del(b, i) }
+  fn bytes_len(b: u64) -> u64 { Host.bytes_len(b) }
+  fn bytes_push(b: u64, u: u64) -> u64 { Host.bytes_push(b, u) }
+  fn bytes_pop(b: u64) -> u64 { Host.bytes_pop(b) }
+  fn bytes_front(b: u64) -> u64 { Host.bytes_front(b) }
+  fn bytes_back(b: u64) -> u64 { Host.bytes_back(b) }
+  fn bytes_insert(b: u64, i: u64, u: u64) -> u64 { Host.bytes_insert(b, i, u) }
+  fn bytes_append(b1: u64, b2: u64) -> u64 { Host.bytes_append(b1, b2) }
+  fn bytes_slice(b: u64, start: u64, end: u64) -> u64 { Host.bytes_slice(b, start, end) }
+  fn string_copy_to_linear_memory(s: u64, s_pos: u64, mut out: [u8]) -> u64 { Host.string_copy_to_linear_memory(s, s_pos, mut out) }
+  fn symbol_copy_to_linear_memory(s: u64, s_pos: u64, mut out: [u8]) -> u64 { Host.symbol_copy_to_linear_memory(s, s_pos, mut out) }
+  fn string_new_from_linear_memory(bytes: [u8]) -> u64 { Host.string_new_from_linear_memory(bytes) }
+  fn symbol_new_from_linear_memory(bytes: [u8]) -> u64 { Host.symbol_new_from_linear_memory(bytes) }
+  fn string_len(s: u64) -> u64 { Host.string_len(s) }
+  fn symbol_len(s: u64) -> u64 { Host.symbol_len(s) }
+  fn symbol_index_in_linear_memory(sym: u64, count: u64, names: [u8]) -> u64 { Host.symbol_index_in_linear_memory(sym, count, names) }
+  fn string_to_bytes(s: u64) -> u64 { Host.string_to_bytes(s) }
+  fn bytes_to_string(bytes: u64) -> u64 { Host.bytes_to_string(bytes) }
+  fn strkey_to_address(strkey: u64) -> u64 { Host.strkey_to_address(strkey) }
+  fn address_to_strkey(address: u64) -> u64 { Host.address_to_strkey(address) }
+  fn get_address_from_muxed_address(muxed_address: u64) -> u64 { Host.get_address_from_muxed_address(muxed_address) }
+  fn get_id_from_muxed_address(muxed_address: u64) -> u64 { Host.get_id_from_muxed_address(muxed_address) }
+  fn strkey_to_muxed_address(strkey: u64) -> u64 { Host.strkey_to_muxed_address(strkey) }
+  fn muxed_address_to_strkey(address: u64) -> u64 { Host.muxed_address_to_strkey(address) }
+}

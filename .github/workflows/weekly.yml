@@ -1,0 +1,29 @@
+name: Weekly
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # tells early if the next version of Blood does not take this code any more
+  newest-blood:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the newest version
+        run: |
+          newest=$(gh release view --repo anomalyco/blood --json tagName --jq '.tagName | ltrimstr("v")')
+          sed -i '' "s/toolchain: \".*\"/toolchain: \"$newest\"/" workspace.blood
+          echo "Blood $newest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.28
+      - run: |
+          brew install lld
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+      - run: echo "LIBRARY_PATH=$(sh tools/host.sh)" >> "$GITHUB_ENV"
+      - run: blood pkg update
+      - run: blood check --all-errors
+      - run: blood test --timeout=500

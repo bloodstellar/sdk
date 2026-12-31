@@ -1,0 +1,84 @@
+namespace stellar.sdk
+
+/// Something that an account is asked to agree to. `check_auth` of a contract that is an
+/// account gets a list of them.
+@derive(Value, Copy)
+pub enum Context {
+  /// A call of a contract.
+  Contract(ContractContext)
+  /// A new contract, whose constructor takes nothing.
+  CreateContractHostFn(CreateContractHostFnContext)
+  /// A new contract, and what its constructor takes.
+  CreateContractWithCtorHostFn(CreateContractWithConstructorHostFnContext)
+}
+
+@derive(Value, Copy)
+pub struct ContractContext { pub contract: Address, pub fn_name: Symbol, pub args: Vec<Val> }
+
+@derive(Value, Copy)
+pub struct CreateContractHostFnContext { pub executable: ContractExecutable, pub salt: Bytes32 }
+
+@derive(Value, Copy)
+pub struct CreateContractWithConstructorHostFnContext {
+  pub executable: ContractExecutable
+  pub salt: Bytes32
+  pub constructor_args: Vec<Val>
+}
+
+/// What a new contract runs.
+@derive(Value, Copy)
+pub enum ContractExecutable {
+  /// The hash of its code.
+  Wasm(Bytes32)
+  /// The code that another contract offers. Since version 28.
+  ExternalRef(ContractExecutableRef)
+}
+
+/// The `SharedCode` that `owner` offers under the name `tag`.
+@derive(Value, Copy)
+pub struct ContractExecutableRef { pub owner: Address, pub tag: stellar.sdk.String }
+
+/// Something that a contract lets others do in its name, for `Auth.allow`.
+@derive(Value, Copy)
+pub enum InvokerContractAuthEntry {
+  /// A call of a contract, and the calls which that one makes.
+  Contract(SubContractInvocation)
+  /// A new contract, whose constructor takes nothing.
+  CreateContractHostFn(CreateContractHostFnContext)
+  /// A new contract, and what its constructor takes.
+  CreateContractWithCtorHostFn(CreateContractWithConstructorHostFnContext)
+}
+
+@derive(Value, Copy)
+pub struct SubContractInvocation { pub context: ContractContext, pub sub_invocations: Vec<InvokerContractAuthEntry> }
+
+/// What is behind an address.
+@derive(Value, Copy)
+pub enum Executable {
+  /// A contract, by the hash of its code.
+  Wasm(Bytes32)
+  /// The contract of an asset.
+  StellarAsset
+  /// An account that is no contract.
+  Account
+}
+
+/// What is behind an address, or nothing if it does not exist. Since version 23.
+pub fn Address.executable(who: Address) -> Option<Executable> needs { Env, Deploy } { Deploy.executable(who).read<Option<Executable>>() }
+
+/// Code that a contract offers to others under a name. Those who follow it run something else
+/// as soon as it changes, so whoever may change it has power over all of them. An offer can
+/// never be taken back. Since version 28.
+@derive(Copy)
+pub struct SharedCode { priv key: Val }
+
+pub fn SharedCode.new(name: stellar.sdk.String) -> SharedCode needs { Deploy } { SharedCode { key: Deploy.code_key(name) } }
+
+/// Offers the code with this hash, which has to be on the ledger.
+pub fn SharedCode.put(c: SharedCode, code: Bytes32) needs { Storage } { Storage.put(c.key, code.val, .Persistent) }
+
+/// The hash of what this contract offers.
+pub fn SharedCode.get(c: SharedCode) -> Option<Bytes32> needs { Env, Storage } { stored<Bytes32>(c.key, .Persistent) }
+
+/// If the offer has `low` ledgers left or fewer, gives it `to` ledgers.
+pub fn SharedCode.extend(c: SharedCode, low: u32, to: u32) needs { Storage } { Storage.extend(c.key, .Persistent, low, to) }

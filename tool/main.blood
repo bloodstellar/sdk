@@ -1,0 +1,121 @@
+namespace contract
+
+const USAGE: str = """
+  usage: contract build PACKAGE [FILE]                make the file of a contract, by default out/contracts/PACKAGE.wasm
+                        [--note NAME=TEXT]...         with notes in it for everyone, such as source_repo=github:me/token
+         contract sizes PACKAGE                       show which functions take the most room in it
+         contract finish RAW FILE                     make it from what the compiler wrote
+         contract shrink FILE SMALLER                 write a contract in any language with less code
+         contract show FILE|ADDRESS                   write what a contract offers, in Blood
+         contract key                                 print a new secret key
+         contract fund                                ask a network for tests for an account with lumens
+         contract deploy FILE [ARGUMENTS]             make a contract on the network, and print its address
+         contract deploy ASSET                        make the contract of an asset, if nobody has yet
+         contract asset ASSET                         print the address of the contract of an asset
+         contract ask ADDRESS FUNCTION [ARGUMENTS]    print what a call would give back, without doing it
+         contract call ADDRESS FUNCTION [ARGUMENTS]   call a contract, and print what it gives back
+
+  ARGUMENTS is JSON: a list, or an object with the names of the parameters.
+  ASSET is a code and its issuer, such as USDC:G..., or native for lumens.
+
+  STELLAR_SECRET_KEY   the secret key of the account that signs and pays, for fund, deploy and call
+  STELLAR_RPC_URL      the server to ask, by default one for testnet
+  STELLAR_MOST_FEE     the most lumens that a transaction may cost, by default 5, and 200 to put a file on the ledger
+  """
+
+// where files go that nobody has asked for by name
+const FOLDER: str = "out/contracts"
+
+struct Problem { text: str }
+
+fn problem(text: str) -> Problem { Problem { text: text.clone() } }
+
+pub fn main() needs { std.sys.Env } {
+  provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Reactor(stellar.web.reach(server())) } {
+    let args = std.os.args()
+    try { run(args)? } catch {
+      e => {
+        note(e.text)
+        std.sys.Process.exit(1)
+      },
+    }
+  }
+}
+
+fn run(all: Vec<str>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Problem } {
+  let (args, notes) = with_notes(all)?
+  if args.is_empty() || (!notes.is_empty() && args[0] != "build") { fail problem(USAGE) }
+  let n = args.len()
+  match args[0] {
+    "build" if n == 2 || n == 3 => {
+      let raw = stellar.build.compile(args[1], FOLDER) catch { why => fail problem(why.text) }
+      let done = (stellar.build.finish(raw, notes) catch { why => fail problem(why.text) }).contract
+      let path = if n == 3 { args[2].clone() } else { std.path.join(FOLDER, "${args[1]}.wasm") }
+      write(path, done)?
+      say("${args[1]}: ${done.len()} bytes in $path")
+    },
+    "sizes" if n == 2 => {
+      let raw = stellar.build.compile(args[1], FOLDER) catch { why => fail problem(why.text) }
+      let done = stellar.build.finish(raw, []) catch { why => fail problem(why.text) }
+      let memory = stellar.wasm.memory(done.contract) catch { why => fail problem(why.reason) }
+      say("${done.contract.len()} bytes, which take $memory in the memory of the network. In the file, these are the functions:")
+      for share in done.shares { say("${share.bytes} ${share.name}") }
+    },
+    "finish" if n == 3 => {
+      let raw = read(args[1])?
+      let done = (stellar.build.finish(raw, []) catch { why => fail problem(why.text) }).contract
+      write(args[2], done)?
+      say("${raw.len()} bytes became ${done.len()} in ${args[2]}")
+    },
+    "shrink" if n == 3 => {
+      let before = read(args[1])?
+      let done = stellar.wasm.shrink(before) catch { why => fail problem(why.reason) }
+      write(args[2], done)?
+      let (more, less) = try { (stellar.wasm.memory(before)?, stellar.wasm.memory(done)?) } catch { why => fail problem(why.reason) }
+      say("${args[2]}: ${done.len()} bytes instead of ${before.len()}, and $less in the memory of the network instead of $more")
+    },
+    "show" if n == 2 => show(args[1])?,
+    "key" if n == 1 => {
+      let secret = std.crypto.ed25519_keygen() catch { _ => fail problem("this computer gives no random numbers") }
+      say(stellar.tx.Key { secret }.reveal())
+    },
+    "fund" if n == 1 => fund()?,
+    "asset" if n == 2 => asset(args[1])?,
+    "deploy" if n == 2 || n == 3 => deploy(args[1], if n == 3 { args[2] } else { "[]" })?,
+    "ask" | "call" if n == 3 || n == 4 => call(args[1], args[2], if n == 4 { args[3] } else { "[]" }, args[0] == "call")?,
+    _ => fail problem(USAGE),
+  }
+}
+
+// takes what stands behind `--note` out of the arguments
+fn with_notes(all: Vec<str>) -> (Vec<str>, Vec<stellar.wasm.Note>) fails { Problem } {
+  let (args, notes): (Vec<str>, Vec<stellar.wasm.Note>) = ([], [])
+  let i: u64 = 0
+  while i < all.len() {
+    if all[i] == "--note" {
+      if i + 1 == all.len() { fail problem(USAGE) }
+      let text = all[i + 1]
+      let at = text.find("=") ?? fail problem("a note is a name and a text, such as home=example.org")
+      notes.push(stellar.wasm.Note { key: text[..at].clone(), value: text[at + 1..].clone() })
+      i += 2
+    } else {
+      args.push(all[i].clone())
+      i += 1
+    }
+  }
+  (args, notes)
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+  std.sys.Fs.read(path) catch { why => fail problem("cannot read $path: $why") }
+}
+
+fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Problem } {
+  std.sys.Fs.write(path, bytes) catch { why => fail problem("cannot write $path: $why") }
+}
+
+// what was asked for
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+// what is good to know, apart from it so that other programs can read the answer
+fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }

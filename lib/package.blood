@@ -1,0 +1,5 @@
+Package {
+  name: "stellar.sdk"
+  caps: []
+  ffi: Ffi { symbols: ["stellar_*"] }
+}

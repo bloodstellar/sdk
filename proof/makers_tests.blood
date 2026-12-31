@@ -1,0 +1,218 @@
+namespace proof
+
+// what the `i`th of the twins says, where `"it"` in the arguments is the contract itself
+fn Twins.alone(mut t: Twins, i: u64, name: str, args: str) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails {
+  stellar.sandbox.Problem, stellar.values.Unreadable
+} {
+  let own = stellar.values.show_address(t.contracts[i])
+  t.one(i, name, read_args(t.interface, name, args.replace("\"it\"", "\"$own\""))?)?
+}
+
+// what another contract than the twins says
+fn Twins.ask(mut t: Twins, contract: str, name: str) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails {
+  stellar.sandbox.Problem, stellar.values.Unreadable
+} {
+  let .Address(address) = stellar.values.read("\"$contract\"", .Address, [])? else { return "" }
+  let done = t.s.call(t.people[0], address, name, [], []) catch {
+    stellar.sandbox.Refusal { error, .. } => return stellar.values.explain(error),
+    stellar.sandbox.Problem { text } => fail stellar.sandbox.Problem { text },
+  }
+  stellar.values.show(done.value)
+}
+
+fn hash_of(code: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(code)) }
+
+test "contracts that make contracts" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let me = stellar.values.show_address(t.people[0].address())
+    let (counter, token) = (stellar.build.build("counter", FOLDER)?, stellar.build.build("token", FOLDER)?)
+    let (small, large) = (hash_of(counter), hash_of(token))
+    let (salt, other_salt) = ("07".repeat(32), "08".repeat(32))
+    assert is_refused(t.both("make", "[\"$small\",\"$salt\",[]]")?)
+    assert t.both("upload", "[\"${std.enc.hex_str(counter)}\"]")? == "\"$small\""
+    assert t.both("upload", "[\"${std.enc.hex_str(token)}\"]")? == "\"$large\""
+    assert is_refused(t.both("upload", "[\"0061736d01000000\"]")?)
+
+    let made: Vec<str> = []
+    let args = "[\"$large\",\"$salt\",[{\"address\":\"$me\"},{\"u32\":7},{\"string\":\"A small coin\"},{\"string\":\"SMALL\"}]]"
+    for i in 0..2 {
+      let answer = std.json.Value.parse(t.alone(i, "make", args)?)?
+      assert (answer.at(1) ?? .Null).as_bool() ?? false
+      made.push(((answer.at(0) ?? .Null).as_str() ?? "").clone())
+      assert is_refused(t.alone(i, "make", args)?)
+    }
+    // the constructor wants four things
+    assert is_refused(t.both("make", "[\"$large\",\"$other_salt\",[]]")?)
+    for address in made {
+      assert t.ask(address, "name")? == "\"A small coin\""
+      assert t.both("executable", "[\"$address\"]")? == "[\"Wasm\",\"$large\"]"
+    }
+    assert t.both("executable", "[\"$me\"]")? == "[\"Account\"]"
+    assert t.both("executable", "[\"GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ\"]")? == "null"
+    assert t.both("executable", "[\"CA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUWDA\"]")? == "null"
+
+    // an asset has one contract at most, so each makes that of another one
+    for (i, code) in [(0u64, "ONE"), (1, "TWO")] {
+      let asset: stellar.xdr.Asset = .CreditAlphanum4(stellar.xdr.AlphaNum4 { asset_code: [code.byte(0), code.byte(1), code.byte(2), 0], issuer: t.people[0].id() })
+      let bytes: Vec<u8> = []
+      stellar.xdr.Asset.write(asset, mut bytes)
+      assert t.alone(i, "make_asset", "[\"${std.enc.hex_str(bytes)}\"]")? == "true"
+      assert is_refused(t.both("make_asset", "[\"${std.enc.hex_str(bytes)}\"]")?)
+      let about: Vec<u8> = []
+      stellar.xdr.HashIdPreimage.write(.ContractId(stellar.xdr.HashIdPreimageContractId { network_id: stellar.sandbox.network_id(), contract_id_preimage: .Asset(asset) }), mut about)?
+      let address = stellar.values.show_address(.Contract(std.crypto.sha256(about)))
+      assert t.both("executable", "[\"$address\"]")? == "[\"StellarAsset\"]"
+      assert t.ask(address, "symbol")? == "\"$code\""
+    }
+
+    for i in 0..2 {
+      // the network tells everyone when a contract changes
+      let said = t.alone(i, "upgrade", "[\"$small\"]")?
+      assert said.starts_with("null\nit says \"executable_update\" [\"Wasm\",") && said.ends_with(" [\"Wasm\",\"$small\"] []")
+      assert t.ask(stellar.values.show_address(t.contracts[i]), "increment")? == "1"
+    }
+  }
+}
+
+test "code that contracts share" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let (counter, token) = (stellar.build.build("counter", FOLDER)?, stellar.build.build("token", FOLDER)?)
+    let (small, large) = (hash_of(counter), hash_of(token))
+    for code in [counter, token] { let _ = t.both("upload", "[\"${std.enc.hex_str(code)}\"]")? }
+    assert is_refused(t.both("offer", "[\"shared\",\"${"ff".repeat(32)}\"]")?)
+    assert is_refused(t.both("make_following", "[\"shared\",\"${"07".repeat(32)}\",[]]")?)
+    assert t.both("offer", "[\"shared\",\"$small\"]")? == "null"
+    let followers: Vec<str> = []
+    for i in 0..2 { followers.push(t.alone(i, "make_following", "[\"shared\",\"${"07".repeat(32)}\",[]]")?.replace("\"", "")) }
+    for f in followers {
+      assert t.ask(f, "increment")? == "1"
+      let _ = t.both("executable", "[\"$f\"]")?
+    }
+    // all of them change at once
+    assert t.both("offer", "[\"shared\",\"$large\"]")? == "\"$small\""
+    for f in followers {
+      assert is_refused(t.ask(f, "increment")?)
+      assert is_refused(t.ask(f, "name")?)
+      let _ = t.both("executable", "[\"$f\"]")?
+    }
+    assert t.both("offer", "[\"shared\",\"$small\"]")? == "\"$large\""
+    for f in followers { assert t.ask(f, "increment")? == "2" }
+
+    for i in 0..2 {
+      assert is_refused(t.alone(i, "follow", "[\"it\",\"unknown\"]")?)
+      let said = t.alone(i, "follow", "[\"it\",\"shared\"]")?
+      assert said.starts_with("null\nit says \"executable_update\" [\"Wasm\",") && said.ends_with(" [\"ExternalRef\",{\"owner\":\"it\",\"tag\":\"shared\"}] []")
+      assert t.ask(stellar.values.show_address(t.contracts[i]), "increment")? == "1"
+    }
+  }
+}
+
+// until when the contract, its code, and the three things that it keeps are there
+fn Twins.lives(t: Twins, i: u64) -> Vec<u32> fails { stellar.sandbox.Problem, stellar.xdr.Error } {
+  let contract = t.contracts[i]
+  let own: stellar.xdr.LedgerKey = .ContractData(stellar.xdr.LedgerKeyContractData { contract, key: .LedgerKeyContractInstance, durability: .Persistent })
+  let hash: [u8; 32] = [0; 32]
+  if t.s.ledger.read(own)? is .Some(e) && e.data is .ContractData(d) && d.val is .ContractInstance(c) && c.executable is .Wasm(code) { hash = code }
+  let keys: Vec<stellar.xdr.LedgerKey> = [
+    own,
+    .ContractCode(stellar.xdr.LedgerKeyContractCode { hash }),
+    .ContractData(stellar.xdr.LedgerKeyContractData { contract, key: .Symbol(b"Note".to_vec()), durability: .Persistent }),
+    .ContractData(stellar.xdr.LedgerKeyContractData { contract, key: .Vec(.Some([.Symbol(b"Notes".to_vec()), .U32(5)])), durability: .Persistent }),
+    .ContractData(stellar.xdr.LedgerKeyContractData { contract, key: .Symbol(b"Brief".to_vec()), durability: .Temporary }),
+  ]
+  [t.s.lasts_until(key)? for key in keys]
+}
+
+test "longer lives" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let _ = t.both("extend", "[0,0,0,0]")?
+    // the way, how long it shall live, the two limits, and what changes: how much is left
+    // afterwards, or `most` if it got that much more
+    let steps: Vec<(u32, u32, u32, u32, str)> = [
+      (1, 2_100_000, 2_090_000, 0, "2100000 2100000 - - -"),
+      (1, 2_200_000, 2_090_000, 0, "- - - - -"),
+      (2, 2_110_000, 2_105_000, 0, "2110000 2110000 - - -"),
+      (3, 2_120_000, 2_115_000, 0, "2120000 - - - -"),
+      (4, 2_130_000, 2_125_000, 0, "- 2130000 - - -"),
+      (5, 2_500_000, 10, 100_000, "most most - - -"),
+      (6, 2_500_000, 10, 100_000, "most - - - -"),
+      (7, 2_500_000, 10, 100_000, "- most - - -"),
+      (5, 2_350_000, 10, 1_000_000, "2350000 2350000 - - -"),
+      (5, 2_350_100, 1_000, 1_000_000, "- - - - -"),
+      (8, 2_100_000, 2_090_000, 0, "- - 2100000 - -"),
+      (9, 2_100_000, 2_090_000, 0, "- - - 2100000 -"),
+      (10, 20_000, 18_000, 0, "- - - - 20000"),
+      (11, 3_000_000, 10, 50_000, "- - most - -"),
+      (12, 3_000_000, 10, 50_000, "- - - most -"),
+      // as long as anything can live
+      (8, 9_000_000, 2_900_000, 0, "- - 3110399 - -"),
+    ]
+    for (way, to, least, most, expected) in steps {
+      for i in 0..2 {
+        let before = t.lives(i)?
+        assert t.alone(i, "extend", "[$way,$to,$least,$most]")? == "null"
+        let (after, now) = (t.lives(i)?, t.s.sequence())
+        let changes: Vec<str> = []
+        for n in 0..after.len() {
+          let more = after[n] - before[n]
+          changes.push(if more == 0 { "-" } else if more == most { "most" } else { "${after[n] - now}" })
+        }
+        assert "$i $way ${std.text.join(changes, " ")}" == "$i $way $expected"
+      }
+    }
+    // what is brief can be extended within limits only by the library in Blood
+    let before = t.lives(0)?
+    let _ = t.alone(0, "extend", "[13,40000,10,5000]")?
+    assert t.lives(0)?[4] == before[4] + 5_000
+    // and never beyond what is allowed
+    assert is_refused(t.both("extend", "[10,9000000,8000000,0]")?)
+  }
+}
+
+test "paying through another contract, and asking for something else" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let me = stellar.values.show_address(t.people[0].address())
+    let coin = stellar.build.build("token", FOLDER)?
+    let interface = stellar.wasm.read_interface(coin)?
+    let token = t.s.deploy(t.people[0], coin, read_args(interface, "__constructor", "[\"$me\",0,\"Coin\",\"COIN\"]")?)?
+    for i in 0..2 {
+      let _ = t.s.call(t.people[0], token, "mint", [.Address(t.contracts[i]), .I128(stellar.xdr.Int128Parts { hi: 0, lo: 1_000 })], t.people)?
+      // through the twin in the other language
+      let other = stellar.values.show_address(t.contracts[1 - i])
+      let said = t.alone(i, "pay_through", "[\"$other\",\"${stellar.values.show_address(token)}\",\"$me\",300]")?
+      assert said == """
+        null
+        another says "transfer" "it" "$me" {"amount":"300"}
+        """
+    }
+    assert t.both("agree_to", "[\"$me\",[{\"u32\":1},{\"string\":\"yes\"}]]")? == "null"
+  }
+}
+
+test "a contract that leaves its permission to others" {
+  provide { stellar.testing.Local } {
+    let t = stellar.testing.start()?
+    t.deploy("coin", "token", r#"["@minter", 0, "Coin", "COIN"]"#)?
+    for (name, wasm) in [("ours", stellar.build.build("tour", FOLDER)?), ("theirs", std.sys.Fs.read("proof/testdata/official/tour.wasm")?)] {
+      t.deploy_file(name, wasm, "[]")?
+      let _ = t.call("coin", "mint", "[\"@$name\", 1000]")?
+      let pay = "[\"@$name\", \"@eve\", 1]"
+      assert t.refusal("coin", "transfer", pay)? == "@$name has to agree to this call, and does not sign it"
+      assert t.attempt_as("coin", "transfer", pay, { _, _ => "null" })? is .Err(why) && why == "@$name does not agree: Trouble.Alone"
+      t.delegates = [(name.clone(), "anna")]
+      let _ = t.call("coin", "transfer", pay)?
+      t.delegates.push((name.clone(), "ben"))
+      let _ = t.call("coin", "transfer", pay)?
+      t.signers = .Some(["anna"])
+      assert t.refusal("coin", "transfer", pay)? == "@ben has to agree to this call, and does not sign it"
+      t.signers = .None
+    }
+    // a contract that signs for another one
+    t.delegates = [("ours", "theirs"), ("theirs", "ben")]
+    assert t.refusal("coin", "transfer", r#"["@ours", "@eve", 1]"#)?.contains("does not agree")
+  }
+}

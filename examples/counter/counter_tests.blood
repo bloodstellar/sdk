@@ -1,0 +1,11 @@
+namespace counter
+
+test "the counter counts its calls" {
+  provide { stellar.testing.Local } {
+    let t = stellar.testing.start()?
+    t.deploy("counter", "counter", "[]")?
+    assert t.call("counter", "count", "[]")? == "0"
+    for n in 1..4 { assert t.call("counter", "increment", "[]")? == "$n" }
+    assert t.call("counter", "count", "[]")? == "3"
+  }
+}

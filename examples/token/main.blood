@@ -1,0 +1,218 @@
+namespace token
+
+/// A token as SEP-41 describes it. One address, the minter, can make more of it.
+@derive(stellar.sdk.Contract)
+@stellar.sdk.Contract(hide_errors: true)
+pub service Token {
+  fn constructor(minter: stellar.sdk.Address, decimals: u32, name: stellar.sdk.String, symbol: stellar.sdk.String)
+
+  /// Who can make more.
+  fn minter() -> stellar.sdk.Address
+
+  /// Hands the right to make more to `to`.
+  fn set_minter(to: stellar.sdk.Address)
+
+  /// Makes `amount` more, for `to`.
+  fn mint(to: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error }
+
+  /// How much `spender` can still take from `from`.
+  fn allowance(from: stellar.sdk.Address, spender: stellar.sdk.Address) -> stellar.sdk.I128
+
+  /// Lets `spender` take up to `amount` from `from`, until the ledger `live_until_ledger`.
+  fn approve(from: stellar.sdk.Address, spender: stellar.sdk.Address, amount: stellar.sdk.I128, live_until_ledger: u32) fails { Error }
+
+  /// How much `id` has.
+  fn balance(id: stellar.sdk.Address) -> stellar.sdk.I128
+
+  fn transfer(from: stellar.sdk.Address, to: stellar.sdk.MuxedAddress, amount: stellar.sdk.I128) fails { Error }
+
+  /// A transfer that `spender` makes, out of what `from` allows.
+  fn transfer_from(spender: stellar.sdk.Address, from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error }
+
+  /// Destroys `amount` of what `from` has.
+  fn burn(from: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error }
+
+  fn burn_from(spender: stellar.sdk.Address, from: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error }
+
+  /// How many digits of an amount are behind the point.
+  fn decimals() -> u32
+
+  fn name() -> stellar.sdk.String
+
+  fn symbol() -> stellar.sdk.String
+}
+
+/// Why the token refuses something.
+@derive(stellar.sdk.Failure, Copy)
+pub enum Error {
+  /// An amount below zero.
+  Negative
+  /// More than there is.
+  NotEnough
+  /// More than was allowed.
+  NotAllowed
+  /// An end that has passed already.
+  TooLate
+}
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(data: "value")
+pub struct Mint { @stellar.sdk.Event(topic: true) pub to: stellar.sdk.Address, pub amount: stellar.sdk.I128 }
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(data: "value")
+pub struct Burn { @stellar.sdk.Event(topic: true) pub from: stellar.sdk.Address, pub amount: stellar.sdk.I128 }
+
+@derive(stellar.sdk.Event, Copy)
+pub struct Transfer {
+  @stellar.sdk.Event(topic: true) pub from: stellar.sdk.Address
+  @stellar.sdk.Event(topic: true) pub to: stellar.sdk.Address
+  /// The number of the one behind the address, if it stands for many.
+  pub to_muxed_id: Option<u64>
+  pub amount: stellar.sdk.I128
+}
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(data: "list")
+pub struct Approve {
+  @stellar.sdk.Event(topic: true) pub from: stellar.sdk.Address
+  @stellar.sdk.Event(topic: true) pub spender: stellar.sdk.Address
+  pub amount: stellar.sdk.I128
+  pub live_until_ledger: u32
+}
+
+/// What the token is called and how its amounts are written.
+@derive(stellar.sdk.Value, Copy)
+struct About { decimals: u32, name: stellar.sdk.String, symbol: stellar.sdk.String }
+
+@derive(stellar.sdk.Value, Copy)
+struct Allowance { amount: stellar.sdk.I128, live_until_ledger: u32 }
+
+const MINTER: stellar.sdk.Item<stellar.sdk.Address> = stellar.sdk.Item.instance("Minter")
+const ABOUT: stellar.sdk.Item<About> = stellar.sdk.Item.instance("About")
+const BALANCES: stellar.sdk.Table<stellar.sdk.Address, stellar.sdk.I128> = stellar.sdk.Table.persistent("Balance")
+const ALLOWANCES: stellar.sdk.Table<(stellar.sdk.Address, stellar.sdk.Address), Allowance> = stellar.sdk.Table.temporary("Allowance")
+
+// a ledger is made about every five seconds
+const DAY: u32 = 17_280
+
+pub layer Token.Live: Token needs { stellar.sdk.Env, stellar.sdk.Ledger, stellar.sdk.Storage, stellar.sdk.Auth, stellar.sdk.Events } {
+  fn constructor(minter: stellar.sdk.Address, decimals: u32, name: stellar.sdk.String, symbol: stellar.sdk.String) {
+    MINTER.put(minter)
+    ABOUT.put(About { decimals, name, symbol })
+  }
+
+  fn minter() -> stellar.sdk.Address { MINTER.read() }
+
+  fn set_minter(to: stellar.sdk.Address) {
+    stay_alive()
+    MINTER.read().require_auth()
+    MINTER.put(to)
+  }
+
+  fn mint(to: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error } {
+    stay_alive()
+    not_negative(amount)?
+    MINTER.read().require_auth()
+    give(to, amount)
+    Mint { to, amount }.publish()
+  }
+
+  fn allowance(from: stellar.sdk.Address, spender: stellar.sdk.Address) -> stellar.sdk.I128 { allowed(from, spender).amount }
+
+  fn approve(from: stellar.sdk.Address, spender: stellar.sdk.Address, amount: stellar.sdk.I128, live_until_ledger: u32) fails { Error } {
+    stay_alive()
+    from.require_auth()
+    not_negative(amount)?
+    let now = stellar.sdk.Ledger.sequence()
+    if live_until_ledger < now && amount != stellar.sdk.i128(0) { fail .TooLate }
+    ALLOWANCES.put((from, spender), Allowance { amount, live_until_ledger })
+    if amount != stellar.sdk.i128(0) { ALLOWANCES.extend((from, spender), live_until_ledger - now, live_until_ledger - now) }
+    Approve { from, spender, amount, live_until_ledger }.publish()
+  }
+
+  fn balance(id: stellar.sdk.Address) -> stellar.sdk.I128 { has(id) }
+
+  fn transfer(from: stellar.sdk.Address, to: stellar.sdk.MuxedAddress, amount: stellar.sdk.I128) fails { Error } {
+    stay_alive()
+    from.require_auth()
+    move_to(from, to.address(), to.id(), amount)?
+  }
+
+  fn transfer_from(spender: stellar.sdk.Address, from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error } {
+    stay_alive()
+    spender.require_auth()
+    use_up(from, spender, amount)?
+    move_to(from, to, .None, amount)?
+  }
+
+  fn burn(from: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error } {
+    stay_alive()
+    from.require_auth()
+    take(from, amount)?
+    Burn { from, amount }.publish()
+  }
+
+  fn burn_from(spender: stellar.sdk.Address, from: stellar.sdk.Address, amount: stellar.sdk.I128) fails { Error } {
+    stay_alive()
+    spender.require_auth()
+    use_up(from, spender, amount)?
+    take(from, amount)?
+    Burn { from, amount }.publish()
+  }
+
+  fn decimals() -> u32 { ABOUT.read().decimals }
+
+  fn name() -> stellar.sdk.String { ABOUT.read().name }
+
+  fn symbol() -> stellar.sdk.String { ABOUT.read().symbol }
+}
+
+fn not_negative(amount: stellar.sdk.I128) fails { Error } { if amount.is_negative() { fail .Negative } }
+
+fn stay_alive() needs { stellar.sdk.Storage } { stellar.sdk.Storage.extend_contract(29 * DAY, 30 * DAY) }
+
+fn has(who: stellar.sdk.Address) -> stellar.sdk.I128 needs { stellar.sdk.Env, stellar.sdk.Storage } { BALANCES.get(who) ?? stellar.sdk.i128(0) }
+
+fn set(who: stellar.sdk.Address, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Storage } {
+  BALANCES.put(who, amount)
+  BALANCES.extend(who, 29 * DAY, 30 * DAY)
+}
+
+fn give(to: stellar.sdk.Address, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Storage } { set(to, has(to).add(amount)) }
+
+fn take(from: stellar.sdk.Address, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Storage } fails { Error } {
+  not_negative(amount)?
+  let before = has(from)
+  if before < amount { fail .NotEnough }
+  set(from, before.sub(amount))
+}
+
+fn move_to(from: stellar.sdk.Address, to: stellar.sdk.Address, to_muxed_id: Option<u64>, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Storage, stellar.sdk.Events } fails { Error } {
+  take(from, amount)?
+  give(to, amount)
+  Transfer { from, to, to_muxed_id, amount }.publish()
+}
+
+// an allowance whose end has passed is none, even while its entry is still there
+fn allowed(from: stellar.sdk.Address, spender: stellar.sdk.Address) -> Allowance needs { stellar.sdk.Env, stellar.sdk.Ledger, stellar.sdk.Storage } {
+  let none = Allowance { amount: stellar.sdk.i128(0), live_until_ledger: 0 }
+  let .Some(found) = ALLOWANCES.get((from, spender)) else { return none }
+  if found.live_until_ledger < stellar.sdk.Ledger.sequence() { none } else { found }
+}
+
+fn use_up(from: stellar.sdk.Address, spender: stellar.sdk.Address, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Ledger, stellar.sdk.Storage } fails { Error } {
+  not_negative(amount)?
+  let left = allowed(from, spender)
+  if left.amount < amount { fail .NotAllowed }
+  if amount != stellar.sdk.i128(0) { ALLOWANCES.put((from, spender), Allowance { amount: left.amount.sub(amount), ..left }) }
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Token.Live } { Token.call(op, args) }
+}

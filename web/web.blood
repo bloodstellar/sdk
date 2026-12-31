@@ -1,0 +1,31 @@
+namespace stellar.web
+
+/// The server at an address of the web.
+pub layer Server(url: str): stellar.client.Server needs { http.Client } {
+  fn ask(question: str) -> str fails { stellar.client.Problem } {
+    text_of(http.Client.post(url, .Json { data: question.clone() }) catch { why => fail unreached(url, why) })?
+  }
+
+  fn get(page: str) -> str fails { stellar.client.Problem } {
+    text_of(http.Client.get(page) catch { why => fail unreached(page, why) })?
+  }
+}
+
+/// How to reach the server at `url`: in the open only if it is on this computer, as a network
+/// in the sandbox is.
+pub fn reach(url: str) -> http.ClientReactorConfig {
+  let is_here = is_here(url)
+  http.ClientReactorConfig { allow_http: is_here, allow_private_ips: is_here }
+}
+
+fn is_here(url: str) -> bool {
+  let at = http.parse_url(url) ?? return false
+  at.host == "localhost" || at.host == "127.0.0.1"
+}
+
+fn unreached(url: str, why: http.ClientError) -> stellar.client.Problem { stellar.client.Problem { text: "no answer from $url: ${why.describe()}" } }
+
+fn text_of(answer: http.ClientResponse) -> str fails { stellar.client.Problem } {
+  if !answer.is_ok() { fail stellar.client.Problem { text: "${answer.url} answers with status ${answer.status}" } }
+  answer.text() catch { _ => fail stellar.client.Problem { text: "the answer of ${answer.url} is no text" } }
+}

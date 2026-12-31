@@ -1,0 +1,62 @@
+namespace stellar.wasm
+
+/// Functions with the same code become one, and calls through the table go straight to
+/// the function when they can mean only one.
+///
+/// The compiler writes a function again for every type that it is used with, also where
+/// the types make no difference in the end.
+fn merge(mut m: Module) {
+  let here = Places { types: numbers(m.types.len()), functions: numbers(m.functions.len()), globals: numbers(m.globals.len()) }
+  loop {
+    let first_of = numbers(m.functions.len())
+    let known: Map<Vec<u8>, u64> = Map.new()
+    for i in 0..m.functions.len() {
+      if m.functions[i].host is .Some(_) { continue }
+      let key = code_of(m.functions[i], here)
+      key.push_u64_be(m.functions[i].type)
+      if known.lookup(key) is .Some(first) { first_of[i] = first } else { known.insert(key, i) }
+    }
+    let has_changed = false
+    for i in 0..m.functions.len() {
+      for k in 0..m.functions[i].code.len() {
+        let op = m.functions[i].code[k]
+        if op.code != CALL || first_of[op.a] == op.a { continue }
+        m.functions[i].code[k].a = first_of[op.a]
+        has_changed = true
+      }
+    }
+    for i in 0..m.elements.len() {
+      for k in 0..m.elements[i].functions.len() { m.elements[i].functions[k] = first_of[m.elements[i].functions[k]] }
+    }
+    for i in 0..m.exports.len() { if m.exports[i].kind == .Function { m.exports[i].index = first_of[m.exports[i].index] } }
+    if !has_changed { break }
+  }
+  call_directly(mut m)
+}
+
+fn numbers(count: u64) -> Vec<u64> { [i for i in 0..count] }
+
+// The place in the table is not looked at: code from the compiler only has places that
+// are right.
+fn call_directly(mut m: Module) {
+  let only: Vec<Option<u64>> = Vec.filled(m.types.len(), .None)
+  let has_more: Vec<bool> = Vec.filled(m.types.len(), false)
+  for element in m.elements {
+    for f in element.functions {
+      let type = m.functions[f].type
+      if only[type] is .Some(known) { has_more[type] = has_more[type] || known != f } else { only[type] = .Some(f) }
+    }
+  }
+  for i in 0..m.functions.len() {
+    let code: Vec<Op> = []
+    for op in m.functions[i].code {
+      if op.code == CALL_INDIRECT && !has_more[op.a] && only[op.a] is .Some(f) {
+        code.push(bare(DROP))
+        code.push(with(CALL, f))
+      } else {
+        code.push(op)
+      }
+    }
+    m.functions[i].code = code
+  }
+}

@@ -1,0 +1,132 @@
+namespace stellar.sdk
+
+/// A whole number from 0 to 2^256 - 1, for which the host does the arithmetic. It
+/// stops the contract when a result does not fit.
+@derive(Copy)
+pub struct U256 { priv val: Val }
+
+impl Value for U256 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() != SMALL_U256 { v.expect(LARGE_U256) }
+    U256 { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_U256, LARGE_U256) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.U256) }
+}
+
+/// A whole number from -2^255 to 2^255 - 1, for which the host does the arithmetic.
+/// It stops the contract when a result does not fit.
+@derive(Copy)
+pub struct I256 { priv val: Val }
+
+impl Value for I256 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() != SMALL_I256 { v.expect(LARGE_I256) }
+    I256 { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_I256, LARGE_I256) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.I256) }
+}
+
+pub fn u256(n: u32) -> U256 { U256 { val: Val { bits: (n.to_u64() << 8) | SMALL_U256 } } }
+
+pub fn i256(n: i32) -> I256 { I256 { val: Val { bits: (n.to_i64().cast_unsigned() << 8) | SMALL_I256 } } }
+
+pub fn U256.new(high: U128, low: U128) -> U256 needs { Env } {
+  U256 { val: Val { bits: Env.obj_from_u256_pieces(high.high, high.low, low.high, low.low) } }
+}
+
+/// The number that 32 bytes stand for, the largest first.
+pub fn U256.from_bytes(bytes: Bytes32) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_val_from_be_bytes(bytes.val.bits) } } }
+
+pub fn U256.to_bytes(a: U256) -> Bytes32 needs { Env } { Bytes32 { val: Val { bits: Env.u256_val_to_be_bytes(a.val.bits) } } }
+
+pub fn U256.to_u128(a: U256) -> U128 needs { Env } fails { std.Overflow } {
+  let v = a.val.bits
+  if a.val.kind() == SMALL_U256 { return u128(v >> 8) }
+  if Env.obj_to_u256_hi_hi(v) != 0 || Env.obj_to_u256_hi_lo(v) != 0 { fail std.Overflow {} }
+  U128 { high: Env.obj_to_u256_lo_hi(v), low: Env.obj_to_u256_lo_lo(v) }
+}
+
+pub fn U256.add(a: U256, b: U256) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_add(a.val.bits, b.val.bits) } } }
+
+pub fn U256.sub(a: U256, b: U256) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_sub(a.val.bits, b.val.bits) } } }
+
+pub fn U256.mul(a: U256, b: U256) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_mul(a.val.bits, b.val.bits) } } }
+
+pub fn U256.div(a: U256, b: U256) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_div(a.val.bits, b.val.bits) } } }
+
+pub fn U256.rem(a: U256, b: U256) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_rem_euclid(a.val.bits, b.val.bits) } } }
+
+pub fn U256.pow(a: U256, times: u32) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_pow(a.val.bits, small_u32(times)) } } }
+
+/// All bits further up, by less than 256 places. What does not fit is lost.
+pub fn U256.shl(a: U256, by: u32) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_shl(a.val.bits, small_u32(by)) } } }
+
+/// All bits further down, by less than 256 places.
+pub fn U256.shr(a: U256, by: u32) -> U256 needs { Env } { U256 { val: Val { bits: Env.u256_shr(a.val.bits, small_u32(by)) } } }
+
+pub fn I256.new(high: I128, low: U128) -> I256 needs { Env } {
+  I256 { val: Val { bits: Env.obj_from_i256_pieces(high.high, high.low, low.high, low.low) } }
+}
+
+/// The number that 32 bytes stand for, the largest first.
+pub fn I256.from_bytes(bytes: Bytes32) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_val_from_be_bytes(bytes.val.bits) } } }
+
+pub fn I256.to_bytes(a: I256) -> Bytes32 needs { Env } { Bytes32 { val: Val { bits: Env.i256_val_to_be_bytes(a.val.bits) } } }
+
+pub fn I256.to_i128(a: I256) -> I128 needs { Env } fails { std.Overflow } {
+  let v = a.val.bits
+  if a.val.kind() == SMALL_I256 { return i128(v.cast_signed() >> 8) }
+  let high = Env.obj_to_i256_lo_hi(v).cast_signed()
+  let sign = high >> 63
+  if Env.obj_to_i256_hi_hi(v) != sign || Env.obj_to_i256_hi_lo(v) != sign.cast_unsigned() { fail std.Overflow {} }
+  I128 { high, low: Env.obj_to_i256_lo_lo(v) }
+}
+
+pub fn I256.add(a: I256, b: I256) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_add(a.val.bits, b.val.bits) } } }
+
+pub fn I256.sub(a: I256, b: I256) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_sub(a.val.bits, b.val.bits) } } }
+
+pub fn I256.mul(a: I256, b: I256) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_mul(a.val.bits, b.val.bits) } } }
+
+pub fn I256.div(a: I256, b: I256) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_div(a.val.bits, b.val.bits) } } }
+
+/// The rest, which is never negative.
+pub fn I256.rem(a: I256, b: I256) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_rem_euclid(a.val.bits, b.val.bits) } } }
+
+pub fn I256.pow(a: I256, times: u32) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_pow(a.val.bits, small_u32(times)) } } }
+
+/// All bits further up, by less than 256 places. What does not fit is lost.
+pub fn I256.shl(a: I256, by: u32) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_shl(a.val.bits, small_u32(by)) } } }
+
+/// All bits further down, by less than 256 places. The sign stays.
+pub fn I256.shr(a: I256, by: u32) -> I256 needs { Env } { I256 { val: Val { bits: Env.i256_shr(a.val.bits, small_u32(by)) } } }
+
+/// The sum, or nothing if it does not fit. Since version 26.
+pub fn U256.try_add(a: U256, b: U256) -> Option<U256> needs { Env } { Val { bits: Env.u256_checked_add(a.val.bits, b.val.bits) }.read<Option<U256>>() }
+
+/// The difference, or nothing if it does not fit. Since version 26.
+pub fn U256.try_sub(a: U256, b: U256) -> Option<U256> needs { Env } { Val { bits: Env.u256_checked_sub(a.val.bits, b.val.bits) }.read<Option<U256>>() }
+
+/// The product, or nothing if it does not fit. Since version 26.
+pub fn U256.try_mul(a: U256, b: U256) -> Option<U256> needs { Env } { Val { bits: Env.u256_checked_mul(a.val.bits, b.val.bits) }.read<Option<U256>>() }
+
+/// The power, or nothing if it does not fit. Since version 26.
+pub fn U256.try_pow(a: U256, times: u32) -> Option<U256> needs { Env } { Val { bits: Env.u256_checked_pow(a.val.bits, small_u32(times)) }.read<Option<U256>>() }
+
+/// The sum, or nothing if it does not fit. Since version 26.
+pub fn I256.try_add(a: I256, b: I256) -> Option<I256> needs { Env } { Val { bits: Env.i256_checked_add(a.val.bits, b.val.bits) }.read<Option<I256>>() }
+
+/// The difference, or nothing if it does not fit. Since version 26.
+pub fn I256.try_sub(a: I256, b: I256) -> Option<I256> needs { Env } { Val { bits: Env.i256_checked_sub(a.val.bits, b.val.bits) }.read<Option<I256>>() }
+
+/// The product, or nothing if it does not fit. Since version 26.
+pub fn I256.try_mul(a: I256, b: I256) -> Option<I256> needs { Env } { Val { bits: Env.i256_checked_mul(a.val.bits, b.val.bits) }.read<Option<I256>>() }
+
+/// The power, or nothing if it does not fit. Since version 26.
+pub fn I256.try_pow(a: I256, times: u32) -> Option<I256> needs { Env } { Val { bits: Env.i256_checked_pow(a.val.bits, small_u32(times)) }.read<Option<I256>>() }

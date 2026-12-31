@@ -1,0 +1,199 @@
+namespace stellar.sandbox.server
+
+/// A network in memory that answers as the servers of other networks do, so that a program
+/// with `stellar.client` finds no difference. It starts with version `version` of the
+/// protocol, and closes a ledger for each transaction that it is sent. Other ledgers go by
+/// only when `Server.get("sandbox:/wait?ledgers=N")` lets them.
+pub layer Server(version: u32): stellar.client.Server needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { stellar.sandbox.Problem } {
+  let desk: std.sync.Shared<std.sync.Mutex<Desk>> = opened(version)?
+  defer closed(move desk)
+
+  fn ask(question: str) -> str fails { stellar.client.Problem } {
+    std.sync.Shared.with_mutex(desk, { mut d => d.answer(question) })
+  }
+
+  fn get(url: str) -> str fails { stellar.client.Problem } {
+    std.sync.Shared.with_mutex(desk, { mut d => d.open(url)? })
+  }
+}
+
+/// The same, but it goes by the clock: a ledger closes every five seconds, too. `home` is
+/// the address of the web under which programs find it.
+pub layer Live(version: u32, home: str): stellar.client.Server needs { stellar.apply.Contracts, stellar.apply.Rehearsals, std.sys.Clock } fails { stellar.sandbox.Problem } {
+  let desk: std.sync.Shared<std.sync.Mutex<Desk>> = opened_now(version, home)?
+  defer closed(move desk)
+
+  fn ask(question: str) -> str fails { stellar.client.Problem } {
+    std.sync.Shared.with_mutex(desk, { mut d =>
+      d.tell_time(seconds())?
+      d.answer(question)
+    })
+  }
+
+  fn get(url: str) -> str fails { stellar.client.Problem } {
+    std.sync.Shared.with_mutex(desk, { mut d =>
+      d.tell_time(seconds())?
+      d.open(url)?
+    })
+  }
+}
+
+const HOME: str = "sandbox:"
+const FAUCET: str = "friendbot"
+
+fn seconds() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+fn opened(version: u32) -> std.sync.Shared<std.sync.Mutex<Desk>> needs { stellar.apply.Contracts } fails { stellar.sandbox.Problem } {
+  desk_of(version, HOME, .None)?
+}
+
+fn opened_now(version: u32, home: str) -> std.sync.Shared<std.sync.Mutex<Desk>> needs { stellar.apply.Contracts, std.sys.Clock } fails { stellar.sandbox.Problem } {
+  desk_of(version, home, .Some(seconds()))?
+}
+
+fn desk_of(version: u32, home: str, now: Option<u64>) -> std.sync.Shared<std.sync.Mutex<Desk>> needs { stellar.apply.Contracts } fails { stellar.sandbox.Problem } {
+  let s = stellar.sandbox.Sandbox.new(version)?
+  s.ledger.watched = true
+  if now is .Some(time) { s.tell_time(time)? }
+  let oldest = Moment { ledger: s.sequence(), time: s.time() }
+  std.sync.Shared.new_mutex(Desk { s, faucet: "$home/$FAUCET", oldest, done: [] })
+}
+
+fn closed(move desk: std.sync.Shared<std.sync.Mutex<Desk>>) { std.sync.Shared.release_mutex(move desk) }
+
+@derive(Copy)
+struct Moment { ledger: u32, time: u64 }
+
+// older transactions are forgotten when there are more
+const MOST_DONE: u64 = 10_000
+
+struct Desk {
+  s: stellar.sandbox.Sandbox
+  // where people get lumens
+  faucet: str
+  // the first ledger that it can tell about
+  oldest: Moment
+  done: Vec<Done>
+}
+
+/// A transaction that is in a ledger, which has no other.
+struct Done {
+  hash: [u8; 32]
+  // that of the one that it pays for, if it does nothing but that
+  inner: Option<[u8; 32]>
+  closed: Moment
+  envelope: stellar.xdr.TransactionEnvelope
+  result: stellar.xdr.TransactionResult
+  meta: stellar.xdr.TransactionMeta
+}
+
+fn Desk.tell_time(mut d: Desk, now: u64) needs { stellar.apply.Contracts } fails { stellar.client.Problem } {
+  d.s.tell_time(now) catch { why => fail unanswered(why.text) }
+}
+
+fn unanswered(text: str) -> stellar.client.Problem { stellar.client.Problem { text: text.clone() } }
+
+fn problem(text: str) -> stellar.sandbox.Problem { stellar.sandbox.Problem { text: text.clone() } }
+
+/// Opens one of the pages next to the server: `friendbot?addr=ADDRESS` gives someone lumens,
+/// `wait?ledgers=NUMBER` lets ledgers go by, and `wait?seconds=NUMBER` time.
+fn Desk.open(mut d: Desk, url: str) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { stellar.client.Problem } {
+  let name = std.text.rsplit_once(url, "/") ?? fail unanswered("there is nothing at $url")
+  let name = name.after
+  try {
+    if (try name.strip_prefix("$FAUCET?addr=")) is .Ok(address) { return d.give(address)? }
+    if (try name.strip_prefix("wait?ledgers=")) is .Ok(count) {
+      d.s.wait(at_most(count, MOST_LEDGERS)?.to_u32())?
+      return "{${d.latest()}}"
+    }
+    if (try name.strip_prefix("wait?seconds=")) is .Ok(count) {
+      d.s.sleep(at_most(count, MOST_SECONDS)?)?
+      return "{${d.latest()}}"
+    }
+  } catch {
+    stellar.sandbox.Problem { text } => fail unanswered(text),
+    stellar.sandbox.Refusal { error, .. } => fail unanswered(stellar.values.explain(error)),
+    why => fail unanswered("something has no wire form: $why"),
+  }
+  fail unanswered("there is nothing at $url")
+}
+
+// a year
+const MOST_LEDGERS: u64 = 6_307_200
+const MOST_SECONDS: u64 = 31_536_000
+
+fn at_most(text: str, most: u64) -> u64 fails { stellar.sandbox.Problem } {
+  let n = std.text.parse_u64(text) ?? fail problem("`$text` is no number")
+  if n > most { fail problem("no more than $most can go by at once") }
+  n
+}
+
+fn Desk.give(mut d: Desk, address: str) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { stellar.sandbox.Problem, stellar.sandbox.Refusal, stellar.xdr.Error } {
+  let .Some(who) = stellar.values.read_address(address) else { fail problem("`$address` is no address") }
+  if who is .Contract(_) && d.s.lumens_contract()? is .Some(first) { let _ = d.take(first)? }
+  // programs look for these words
+  let .Some(gift) = d.s.gift(who)? else { fail problem("account already funded to starting balance (createAccountAlreadyExist)") }
+  let _ = d.take(gift)?
+  let done = d.done[d.done.len() - 1]
+  let is_fine = done.result.result is .TxSuccess(_)
+  "{\"successful\":$is_fine,\"hash\":\"${std.enc.hex_str(done.hash)}\",\"ledger\":${done.closed.ledger},${done.papers("envelope_xdr", "result_xdr", "result_meta_xdr")?}}"
+}
+
+/// Puts a transaction into a ledger of its own, and says how that begins.
+fn Desk.take(mut d: Desk, envelope: stellar.xdr.TransactionEnvelope) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { stellar.sandbox.Problem, stellar.xdr.Error } {
+  let hash = stellar.tx.hash(stellar.sandbox.network_id(), envelope)?
+  let named = "\"hash\":\"${std.enc.hex_str(hash)}\""
+  if d.find(hash) is .Some(_) { return "\"status\":\"DUPLICATE\",$named,${d.latest()}" }
+  if d.s.refusal(envelope)? is .Some(why) {
+    let raw = base64({ mut out => stellar.xdr.TransactionResult.write(why, mut out)? })?
+    return "\"status\":\"ERROR\",$named,\"errorResultXdr\":\"$raw\",${d.latest()}"
+  }
+  // the ledger does not keep what contracts report on the way
+  let tx = stellar.tx.transaction(envelope)
+  let seen: Vec<stellar.xdr.DiagnosticEvent> = if stellar.apply.is_contract(tx.operations[0].body) {
+    try { d.s.estimate(tx, .Given)?.seen.clone() } catch {
+      stellar.sandbox.Refusal { seen, .. } => seen,
+      stellar.sandbox.Problem { .. } => [],
+    }
+  } else { [] }
+  let result = d.s.submit(envelope)?
+  let meta = match d.s.record()? {
+    .V2(m) => m.tx_processing[0].tx_apply_processing.clone(),
+    .V1(m) => m.tx_processing[0].tx_apply_processing.clone(),
+    .V0(_) => fail problem("a ledger is of a form from before there were contracts"),
+  }
+  let inner: Option<[u8; 32]> = match result.result {
+    .TxFeeBumpInnerSuccess(pair) | .TxFeeBumpInnerFailed(pair) => .Some(pair.transaction_hash),
+    _ => .None,
+  }
+  if d.done.len() == MOST_DONE {
+    let old = try d.done.remove(0)
+    if old is .Ok(first) { d.oldest = Moment { ledger: first.closed.ledger + 1, time: first.closed.time } }
+  }
+  let closed = Moment { ledger: d.s.sequence(), time: d.s.time() }
+  d.done.push(Done { hash, inner, closed, envelope: stellar.tx.modern(envelope), result, meta: with_reports(meta, seen) })
+  "\"status\":\"PENDING\",$named,${d.latest()}"
+}
+
+fn Desk.latest(d: Desk) -> str { "\"latestLedger\":${d.s.sequence()},\"latestLedgerCloseTime\":\"${d.s.time()}\"" }
+
+fn Desk.find(d: Desk, hash: [u8; 32]) -> Option<u64> { d.done.find_index({ done => done.hash == hash || done.inner == .Some(hash) }) }
+
+fn with_reports(meta: stellar.xdr.TransactionMeta, seen: Vec<stellar.xdr.DiagnosticEvent>) -> stellar.xdr.TransactionMeta {
+  match meta {
+    .V4(m) => .V4(stellar.xdr.TransactionMetaV4 { diagnostic_events: seen.clone(), ..m.clone() }),
+    .V3(m) => {
+      let .Some(about) = m.soroban_meta else { return meta.clone() }
+      .V3(stellar.xdr.TransactionMetaV3 { soroban_meta: .Some(stellar.xdr.SorobanTransactionMeta { diagnostic_events: seen.clone(), ..about.clone() }), ..m.clone() })
+    },
+    _ => meta.clone(),
+  }
+}
+
+// what everyone wants to see of a transaction, under the names that they have for it
+fn Done.papers(done: Done, envelope: str, result: str, meta: str) -> str fails { stellar.xdr.Error } {
+  let sent = base64({ mut out => stellar.xdr.TransactionEnvelope.write(done.envelope, mut out)? })?
+  let ended = base64({ mut out => stellar.xdr.TransactionResult.write(done.result, mut out)? })?
+  let did = base64({ mut out => stellar.xdr.TransactionMeta.write(done.meta, mut out)? })?
+  "\"$envelope\":\"$sent\",\"$result\":\"$ended\",\"$meta\":\"$did\""
+}

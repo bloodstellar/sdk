@@ -1,0 +1,20 @@
+// Written by tools/host.py from the interface file inside the official
+// soroban-env-common crate, version 30.0.0.
+namespace stellar.wasm
+
+/// The version of the protocol that a function of the host came with.
+fn known_since(name: str) -> u32 {
+  match name {
+    "l.c" | "l.d" | "c.3" => 21,
+    "l.e" | "c.4" | "c.5" | "c.6" | "c.7" | "c.8" | "c.9" | "c.a" | "c.b" | "c.c" | "c.d" | "c.e" |
+    "c.f" | "c.g" | "c.h" | "c.i" | "c.j" | "c.k" | "c.l" => 22,
+    "b.n" | "b.o" | "a.4" | "a.5" | "a.6" => 23,
+    "c.m" | "c.n" | "c.o" | "c.p" | "c.q" => 25,
+    "i.H" | "i.I" | "i.J" | "i.K" | "i.L" | "i.M" | "i.N" | "i.O" | "l.f" | "l.g" | "c.r" | "c.s" |
+    "c.t" | "c.u" | "c.v" | "c.w" | "c.x" | "c.y" | "c.z" | "a.7" | "a.8" => 26,
+    "a.9" | "a.a" => 27,
+    "m.b" | "m.c" | "l.h" | "l.i" | "l.j" => 28,
+    "c.A" | "c.B" | "c.C" => 30,
+    _ => FIRST_PROTOCOL,
+  }
+}

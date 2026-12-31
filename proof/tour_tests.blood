@@ -1,0 +1,406 @@
+namespace proof
+
+fn tour() -> Twins needs { std.sys.Env, std.sys.Fs, std.sys.Process, stellar.apply.Contracts, stellar.apply.Rehearsals } fails {
+  stellar.sandbox.Problem, stellar.sandbox.Refusal, stellar.values.Unreadable, stellar.wasm.Refused, stellar.build.Problem, std.sys.IoError
+} {
+  let theirs = std.sys.Fs.read("proof/testdata/official/tour.wasm")?
+  Twins.new(stellar.build.build("tour", FOLDER)?, theirs, "", [stellar.sandbox.person("someone")])?
+}
+
+// if a call was refused: values are JSON, and reasons are not
+fn is_refused(answer: str) -> bool { (try std.json.Value.parse(answer)).ok() is .None }
+
+const LARGEST: str = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+
+test "numbers of 256 bits" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let numbers = ["0", "1", "7", "72057594037927936", "340282366920938463463374607431768211455", "340282366920938463463374607431768211456", LARGEST]
+    for a in numbers {
+      let _ = t.both("forms", "[\"$a\"]")?
+      for b in numbers { for operation in 0..3 { let _ = t.both("wide", "[$operation,\"$a\",\"$b\",0]")? } }
+      for by in [0u64, 1, 3, 255, 256] { for operation in 3..7 { let _ = t.both("wide", "[$operation,\"$a\",0,$by]")? } }
+    }
+    assert t.both("wide", "[0,\"$LARGEST\",1,0]")? == "null"
+    assert t.both("wide", "[2,\"340282366920938463463374607431768211455\",3,0]")? == "\"1020847100762815390390123822295304634365\""
+    assert t.both("forms", "[\"340282366920938463463374607431768211456\"]")?.starts_with("[null,")
+    assert t.both("joined", "[1,2,3]")? == "[\"340282366920938463463374607431768211458\",\"3\"]"
+    let least = "-57896044618658097711785492504343953926634992332820282019728792003956564819968"
+    let signed = [
+      "0", "1", "-1", "-7", "36028797018963968", "170141183460469231731687303715884105727", "170141183460469231731687303715884105728",
+      "-170141183460469231731687303715884105728", "-170141183460469231731687303715884105729", least,
+    ]
+    for a in signed {
+      let _ = t.both("forms_signed", "[\"$a\"]")?
+      for b in signed { for operation in [0u64, 1, 2, 7, 8, 9, 10, 11] { let _ = t.both("wide_signed", "[$operation,\"$a\",\"$b\",0]")? } }
+      for by in [0u64, 1, 3, 255, 256] { for operation in 3..7 { let _ = t.both("wide_signed", "[$operation,\"$a\",0,$by]")? } }
+    }
+    assert t.both("wide_signed", "[6,\"-7\",0,1]")? == "\"-4\""
+    assert t.both("forms_signed", "[\"-170141183460469231731687303715884105728\"]")?.starts_with("[\"-170141183460469231731687303715884105728\",")
+    assert t.both("joined_signed", "[-1,\"340282366920938463463374607431768211455\",-3]")? == "[\"-1\",\"-3\"]"
+  }
+}
+
+test "bytes, texts, lists and maps" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let words = std.enc.hex_str(b"from the contract")
+    assert t.both("bytes", "[\"00ff10aa\",1,7]")? ==
+      "[\"$words\",\"00ff10aa07\",\"0007ff10aa07\",\"00070710aa07\",\"000710aa07\",\"07000710aa\",\"07000710aa00ff10aa\",\"000710aa00ff10\"]"
+    let _ = t.both("bytes", "[\"\",0,1]")?
+    let _ = t.both("bytes", "[\"00\",3,1]")?
+    assert t.both("look_at", "[\"00ff10aa05\",1]")? == "[5,false,255,4279282181]"
+    let _ = t.both("look_at", "[\"00ff10aa05\",2]")?
+    assert t.both("edges", "[\"01ff10\"]")? == "[1,16]"
+    assert t.both("edges", "[\"\"]")? == "[null,null]"
+    assert t.both("text", "[\"hello there\",4]")? == "[11,\"${std.enc.hex_str(b"hello there")}\",\"hello there, and more\",${std.bytes.load_u32_be(b"o th", 0)}]"
+    assert t.both("list", "[[1,2,3],9,1]")? == "[[1,2,3,9],[1,9,2,3,9],[1,9,9,3,9],[1,9,3,9],[9,1,9,3],[9,1,9,3,1,2,3],[1,9,3,1,2,3,9],[9,3,1,2,3]]"
+    for name in ["", "a", "Z9_a", "nine_char", "ten_letter", "a_name_with_all_of_its_32_letter"] {
+      assert t.both("letters", "[\"$name\"]")? == "[${name.len()},\"${std.enc.hex_str(name)}\"]"
+    }
+    let _ = t.both("list", "[[],9,0]")?
+    let _ = t.both("list", "[[1],9,5]")?
+    assert t.both("ends", "[[4,5,6]]")? == "[4,6,3,false]"
+    assert t.both("ends", "[[]]")? == "[null,null,0,true]"
+    let sorted = "[\"a\",\"b\",\"b\",\"d\",\"longer_than_nine_letters\"]"
+    for item in ["a", "b", "c", "d", "longer_than_nine_letters", "zzz", "Z"] { let _ = t.both("places", "[$sorted,\"$item\"]")? }
+    assert t.both("places", "[$sorted,\"c\"]")? == "[null,null,false,3]"
+    let table = "{\"b\":2,\"a\":1}"
+    assert t.both("map", "[$table,\"c\",3]")? == """
+      [{},{"a":1,"b":2,"c":3},{"a":1,"a_name_with_more_than_nine":3,"b":2,"c":3},{"a":1,"a_name_with_more_than_nine":3,"b":2}]
+      """
+    let _ = t.both("map", "[{},\"a\",3]")?
+    assert t.both("look_up", "[$table,\"b\"]")? == "[2,true,2,false]"
+    assert t.both("look_up", "[$table,\"c\"]")? == "[null,false,2,false]"
+    assert t.both("look_up", "[{},\"c\"]")? == "[null,false,0,true]"
+    assert t.both("both", "[$table,1]")? == "[[\"a\",\"b\"],[1,2],\"b\",2]"
+    let _ = t.both("both", "[$table,2]")?
+  }
+}
+
+// one of everything and more where small and large ones are kept in different ways, in their
+// order
+const VALUES: [str; 27] = [
+  "false", "true", "null", "{\"u32\":0}", "{\"u32\":7}", "{\"i32\":-1}", "{\"i32\":1}", "{\"u64\":5}", "{\"u64\":\"18446744073709551615\"}",
+  "{\"i64\":\"-9223372036854775808\"}", "{\"i64\":-5}", "{\"timepoint\":5}", "{\"duration\":5}", "{\"u128\":5}",
+  "{\"u128\":\"340282366920938463463374607431768211455\"}", "{\"i128\":\"-170141183460469231731687303715884105728\"}", "{\"i128\":-5}",
+  "{\"u256\":5}", "{\"i256\":-5}", "{\"bytes\":\"0102\"}", "{\"string\":\"abc\"}", "{\"symbol\":\"abc\"}",
+  "{\"symbol\":\"abc_with_more_than_nine\"}", "{\"symbol\":\"abd\"}", "{\"vec\":[{\"u32\":1}]}", "{\"map\":[[{\"u32\":1},null]]}",
+  "{\"address\":\"GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ\"}",
+]
+
+test "values of any type, their order, and their bytes" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    for i in 0..VALUES.len() {
+      let _ = t.both("packed", "[${VALUES[i]}]")?
+      assert t.both("order", "[${VALUES[i]},${VALUES[i]}]")? == "[true,0]"
+      for j in 0..i {
+        assert "$j $i ${t.both("order", "[${VALUES[j]},${VALUES[i]}]")?}" == "$j $i [false,-1]"
+        assert "$i $j ${t.both("order", "[${VALUES[i]},${VALUES[j]}]")?}" == "$i $j [false,1]"
+      }
+    }
+  }
+}
+
+test "many arguments, and errors that are only numbers" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    assert t.both("many", "[1,-2,3,-4,true,5,-6,\"seven\",\"eight\",\"09\",null,[10,11]]")? ==
+      "[[10,11],null,\"09\",\"eight\",\"seven\",\"-6\",\"5\",true,\"-4\",\"3\",-2,1]"
+    assert t.both("refuse", "[0]")? == "7"
+    assert t.both("refuse", "[5]")? == "error 5 of the contract"
+    for i in 0..2 {
+      // through the twin in the other language
+      let other = stellar.values.show_address(t.contracts[1 - i])
+      assert t.alone(i, "refused", "[\"$other\",0]")? == "7"
+      assert t.alone(i, "refused", "[\"$other\",4294967295]")? == "4294967295"
+    }
+  }
+}
+
+test "going on when another contract fails" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let wasm = stellar.build.build("token", FOLDER)?
+    let token = stellar.wasm.read_interface(wasm)?
+    let made = read_args(token, "__constructor", "[\"${stellar.values.show_address(t.people[0].address())}\",7,\"A coin\",\"COIN\"]")?
+    let token = stellar.values.show_address(t.s.deploy(t.people[0], wasm, made)?)
+    let someone = stellar.values.show_address(t.people[0].address())
+    // what is asked, with which number, and what comes of it
+    for (what, code, answer) in [(1u32, 0u32, "[0,7]"), (2, 0, "[0,0]"), (3, 0, "[0,0]\nanother says"), (3, 5, "[1,2]"), (0, 0, "[2,0]"), (4, 0, "[2,0]")] {
+      assert "$what ${t.both("go_on", "[\"$token\",$what,$code]")?}".starts_with("$what $answer")
+    }
+    for (what, code, answer) in [(0u32, 0u32, "[0,7]"), (0, 5, "[1,5]"), (0, 4294967295, "[1,4294967295]"), (1, 0, "[2,0]"), (4, 0, "[2,0]")] {
+      for i in 0..2 {
+        let other = stellar.values.show_address(t.contracts[1 - i])
+        assert "$what ${t.alone(i, "go_on", "[\"$other\",$what,$code]")?}" == "$what $answer"
+      }
+    }
+    // there is nothing to go on from when nobody can be asked: an account is no contract
+    assert is_refused(t.both("go_on", "[\"$someone\",1,0]")?)
+  }
+}
+
+test "addresses" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let account = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ"
+    let contract = "CA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUWDA"
+    let numbered = "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUAAAAAAAAAAAACJUQ"
+    for text in [account.clone(), contract.clone()] {
+      assert t.both("address", "[\"$text\"]")? == "[\"$text\",\"$text\",\"$text\"]"
+      assert t.both("muxed", "[\"$text\"]")? == "[\"$text\",\"$text\",\"$text\",null]"
+    }
+    assert t.both("muxed", "[\"$numbered\"]")? == "[\"$numbered\",\"$numbered\",\"$account\",\"0\"]"
+    for wrong in ["", "GABC", numbered] { let _ = t.both("address", "[\"$wrong\"]")? }
+    for (kind, text) in [(0u32, account.clone()), (1, contract.clone())] {
+      let bytes: Vec<u8> = match stellar.values.read_address(text) {
+        .Some(.Account(.PublicKeyTypeEd25519(key))) => key.to_vec(),
+        .Some(.Contract(id)) => id.to_vec(),
+        _ => [],
+      }
+      assert t.both("behind", "[\"$text\"]")? == "[$kind,\"${std.enc.hex_str(bytes)}\",\"$text\"]"
+    }
+    for wrong in ["", "GABC", "SA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ"] { let _ = t.both("muxed", "[\"$wrong\"]")? }
+  }
+}
+
+test "chance, and the moment" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let seen: Vec<str> = []
+    for seed in ["first", "second", "third"] {
+      let answer = t.both("chance", "[\"${std.enc.hex_str(std.crypto.sha256(seed))}\",5,10000000000,[1,2,3,4,5,6,7,8]]")?
+      assert !seen.contains(answer)
+      seen.push(answer)
+    }
+    let _ = t.both("chance", "[\"${std.enc.hex_str(std.crypto.sha256("none"))}\",7,7,[]]")?
+    let _ = t.both("chance", "[\"${std.enc.hex_str(std.crypto.sha256("none"))}\",8,7,[]]")?
+    let answers = [t.one(i, "moment", [])? for i in 0..2]
+    let last = t.s.sequence() + 3_110_400 - 1
+    assert answers == ["[${stellar.apply.NEWEST},${last - 1}]", "[${stellar.apply.NEWEST},$last]"]
+  }
+}
+
+// a field of the file with signatures, which OpenSSL made with keys of its own
+fn made(signatures: std.json.Value, name: str, field: str) -> str fails { std.NotFound } { signatures.get(name)?.get(field)?.as_str() ?? "" }
+
+test "signatures of Ethereum, of passkeys, and against quantum computers" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let signatures = std.json.Value.parse(std.text.from_utf8_lossy(std.sys.Fs.read("proof/testdata/signatures.json")?))?
+    let hash = signatures.get("hash")?.as_str() ?? ""
+    let message = signatures.get("message")?.as_str() ?? ""
+    let other = std.enc.hex_str(std.crypto.sha256("something else"))
+
+    let (key, signature) = (made(signatures, "secp256k1", "key")?, made(signatures, "secp256k1", "signature")?)
+    let answers = [t.both("recover", "[\"$hash\",\"$signature\",$i]")? for i in 0..5]
+    assert answers.count({ a => a == "\"$key\"" }) == 1
+    assert is_refused(answers[4])
+    let _ = t.both("recover", "[\"$hash\",\"${"00".repeat(64)}\",0]")?
+
+    let (key, signature) = (made(signatures, "prime256v1", "key")?, made(signatures, "prime256v1", "signature")?)
+    assert t.both("passkey", "[\"$key\",\"$hash\",\"$signature\"]")? == "null"
+    assert is_refused(t.both("passkey", "[\"$key\",\"$other\",\"$signature\"]")?)
+    assert is_refused(t.both("passkey", "[\"${"00".repeat(65)}\",\"$hash\",\"$signature\"]")?)
+
+    for strength in [44u32, 65, 87] {
+      let name = "ml_dsa_$strength"
+      let (key, signature, context) = (made(signatures, name, "key")?, made(signatures, name, "signature")?, made(signatures, name, "context")?)
+      assert t.both("ml_dsa", "[$strength,\"$key\",\"$message\",\"$signature\",\"$context\"]")? == "null"
+      assert is_refused(t.both("ml_dsa", "[$strength,\"$key\",\"$hash\",\"$signature\",\"$context\"]")?)
+      assert is_refused(t.both("ml_dsa", "[$strength,\"$key\",\"$message\",\"$signature\",\"01$context\"]")?)
+    }
+  }
+}
+
+// a list of texts out of an answer
+fn parts(answer: str) -> Vec<str> {
+  let items = std.json.Value.parse(answer) ?? .Null
+  [((items.at(i) ?? .Null).as_str() ?? "").clone() for i in 0..items.len()]
+}
+
+test "the curve BLS12-381" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let (word, tag) = (std.enc.hex_str(b"a message"), std.enc.hex_str(b"TOUR-V01"))
+    let number = "${"00".repeat(47)}05"
+    // the largest number is as good as -1
+    let numbers = parts(t.both("bls_numbers", "[1,2,9]")?)
+    let minus_one = numbers[1].clone()
+    assert numbers == ["3", minus_one.clone(), "2", "1", "1"]
+    let _ = t.both("bls_numbers", "[\"$minus_one\",\"$minus_one\",18446744073709551615]")?
+    let _ = t.both("bls_numbers", "[\"$LARGEST\",\"$LARGEST\",3]")?
+    assert is_refused(t.both("bls_numbers", "[0,1,0]")?)
+
+    let left = parts(t.both("bls_g1", "[\"$word\",\"$tag\",\"$number\",5]")?)
+    let left_minus = parts(t.both("bls_g1", "[\"$word\",\"$tag\",\"$number\",\"$minus_one\"]")?)
+    let right = parts(t.both("bls_g2", "[\"$word\",\"$tag\",\"$number$number\",5]")?)
+    let _ = t.both("bls_g1", "[\"$word\",\"\",\"$number\",5]")?
+    // larger than the numbers of the curve are: the official library looks at that itself, and
+    // ours leaves it to the host
+    let too_large = read_args(t.interface, "bls_g1", "[\"$word\",\"$tag\",\"${"ff".repeat(48)}\",5]")?
+    for i in 0..2 { assert is_refused(t.one(i, "bls_g1", too_large)?) }
+    assert t.both("bls_facts", "[\"${left[0]}\",\"${right[0]}\"]")? == "[true,true,true,true]"
+    // a number stands for a point on the curve, which does not have to be in the group
+    assert t.both("bls_facts", "[\"${left[1]}\",\"${right[1]}\"]")? == "[true,true,false,false]"
+    // the point (0, 2) is on the curve, but not in the group
+    assert t.both("bls_facts", "[\"${"00".repeat(95)}02\",\"${right[0]}\"]")? == "[true,true,false,true]"
+    assert t.both("bls_facts", "[\"${"00".repeat(95)}03\",\"${right[0]}\"]")? == "[false,true]"
+    // five times the one with the other is the one with five times the other
+    let (five, minus) = (left[3].clone(), left_minus[3].clone())
+    assert t.both("bls_pairing", "[[\"$five\",\"$minus\"],[\"${right[0]}\",\"${right[3]}\"]]")? == "true"
+    assert t.both("bls_pairing", "[[\"$five\",\"${left[0]}\"],[\"${right[0]}\",\"${right[3]}\"]]")? == "false"
+    assert is_refused(t.both("bls_pairing", "[[\"${left[1]}\"],[\"${right[0]}\"]]")?)
+    assert is_refused(t.both("bls_pairing", "[[],[]]")?)
+    assert is_refused(t.both("bls_pairing", "[[\"$five\"],[]]")?)
+  }
+}
+
+// a number as 32 bytes, in hexadecimal digits
+fn padded(digits: str) -> str { "${"0".repeat(64 - digits.len())}$digits" }
+
+// the generator of G2, as ark-bn254 has it: the imaginary part of x, its real part, and the
+// same of y
+const GENERATOR: str =
+  "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c21800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa"
+
+test "the curve BN254" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let one = "${padded("1")}${padded("2")}"
+    let numbers = parts(t.both("bn_numbers", "[1,2,9]")?)
+    let minus_one = numbers[1].clone()
+    assert numbers == ["3", minus_one.clone(), "2", "1", "1"]
+    let _ = t.both("bn_numbers", "[\"$minus_one\",\"$minus_one\",18446744073709551615]")?
+    let _ = t.both("bn_numbers", "[\"$LARGEST\",\"$LARGEST\",3]")?
+    assert is_refused(t.both("bn_numbers", "[0,1,0]")?)
+
+    // twice, five times, and five times and twice again
+    let points = parts(t.both("bn_g1", "[\"$one\",\"$one\",5]")?)
+    let minus = parts(t.both("bn_g1", "[\"$one\",\"$one\",\"$minus_one\"]")?)
+    assert parts(t.both("bn_g1", "[\"${points[0]}\",\"${points[1]}\",1]")?)[0] == points[2]
+    assert t.both("bn_is_on_curve", "[\"${points[2]}\"]")? == "true"
+    assert t.both("bn_is_on_curve", "[\"${padded("1")}${padded("3")}\"]")? == "false"
+    let _ = t.both("bn_g1", "[\"${padded("1")}${padded("3")}\",\"$one\",5]")?
+    let (two, back) = (points[0].clone(), minus[1].clone())
+    assert t.both("bn_pairing", "[[\"$two\",\"$back\",\"$back\"],[\"$GENERATOR\",\"$GENERATOR\",\"$GENERATOR\"]]")? == "true"
+    assert t.both("bn_pairing", "[[\"$two\",\"$back\"],[\"$GENERATOR\",\"$GENERATOR\"]]")? == "false"
+    assert is_refused(t.both("bn_pairing", "[[],[]]")?)
+  }
+}
+
+test "hashes that are cheap to prove" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let square = "[[2,1,1],[1,2,1],[1,1,3]]"
+    let constants = "[[1,2,3],[4,5,6],[7,8,9]]"
+    let seen: Vec<str> = []
+    for field in ["BN254", "BLS12_381"] {
+      for input in ["[0,1,2]", "[2,1,0]"] {
+        for answer in [t.both("poseidon", "[$input,\"$field\",[2,1],$square,$constants]")?, t.both("poseidon2", "[$input,\"$field\",[2,1],[1,1,2],$constants]")?] {
+          assert !is_refused(answer) && !seen.contains(answer)
+          seen.push(answer.clone())
+        }
+      }
+    }
+    assert is_refused(t.both("poseidon", "[[0,1,2],\"BN128\",[2,1],$square,$constants]")?)
+    assert is_refused(t.both("poseidon", "[[0,1],\"BN254\",[2,1],$square,$constants]")?)
+    assert is_refused(t.both("poseidon2", "[[0,1,2],\"BN254\",[2,2],[1,1,2],$constants]")?)
+  }
+}
+
+test "bytes of a length of one's own, and bytes written over others" {
+  provide { stellar.testing.Local } {
+    let t = tour()?
+    let elsewhere = "0a1b2c3d4e5f60718293a4b5c6d7e8f900112233"
+    assert t.both("foreign", "[\"$elsewhere\"]")? == "[10,51,\"$elsewhere\"]"
+    for len in [0u64, 19, 21, 32] {
+      let wrong: Vec<stellar.xdr.ScVal> = [.Bytes(Vec.filled(len, 7))]
+      let answers = [t.one(i, "foreign", wrong)? for i in 0..2]
+      assert is_refused(answers[0]) && answers[0] == answers[1]
+    }
+    let word = std.enc.hex_str(b"blood")
+    assert t.both("written", "[\"0102030405060708\",1]")? == "\"01${word}0708\""
+    assert t.both("written", "[\"0102\",1]")? == "\"01$word\""
+    assert t.both("written", "[\"0102\",2]")? == "\"0102$word\""
+    assert t.both("written", "[\"0102\",4]")? == "\"01020000$word\""
+  }
+}
+
+// what a call gives back, or why it does not
+fn tried(mut t: stellar.testing.Stage, name: str, function: str, args: str) -> str needs { stellar.testing.Ground } fails { stellar.testing.Problem } {
+  match t.attempt(name, function, args)? {
+    .Ok(answer) => answer,
+    .Err(why) => "no: $why",
+  }
+}
+
+test "an asset of the network, whose administrator is a contract" {
+  provide { stellar.testing.Local } {
+    let seen: Vec<Vec<str>> = []
+    for wasm in [stellar.build.build("tour", FOLDER)?, std.sys.Fs.read("proof/testdata/official/tour.wasm")?] {
+      let t = stellar.testing.start()?
+      t.deploy_file("tour", wasm, "[]")?
+      t.deploy_asset("coin", "COIN", "issuer")?
+      let said: Vec<str> = []
+      // before the contract is the administrator, it can only mint if the one who is agrees
+      t.signers = .Some([])
+      said.push(tried(mut t, "tour", "asset", "[\"@coin\",2,\"@tour\",5]")?)
+      t.signers = .None
+      said.push(tried(mut t, "tour", "asset", "[\"@coin\",2,\"@tour\",5]")?)
+      said.push(tried(mut t, "coin", "set_admin", "[\"@tour\"]")?)
+      let steps = [
+        "0,\"@tour\",0", "2,\"@tour\",500", "2,\"@anna\",7", "5,\"@anna\",0", "5,\"@anna\",0", "5,\"@tour\",0", "2,\"@anna\",7", "3,\"@anna\",3", "3,\"@anna\",5",
+        "4,\"@anna\",0", "3,\"@anna\",2", "4,\"@anna\",1", "4,\"@tour\",0", "2,\"@tour\",-1", "1,\"@ben\",0", "2,\"@tour\",1",
+      ]
+      for step in steps {
+        said.push("$step ${tried(mut t, "tour", "asset", "[\"@coin\",$step]")?}")
+        for event in t.events { said.push(event.clone()) }
+        said.push("anna ${tried(mut t, "coin", "balance", "[\"@anna\"]")?}")
+        said.push("tour ${tried(mut t, "coin", "balance", "[\"@tour\"]")?}")
+      }
+      seen.push(said)
+    }
+    assert seen[0] == seen[1]
+    assert seen[0][0] == "no: @issuer has to agree to this call, and does not sign it"
+    assert seen[0].contains("5,\"@anna\",0 [\"@tour\",true]") && seen[0].contains("\"@coin\" [\"clawback\",\"@anna\",\"COIN:@issuer\"] \"3\"")
+    assert seen[0].contains("2,\"@anna\",7 no: error 13 of the contract") && seen[0].contains("anna no: AssetError.NoTrustline")
+  }
+}
+
+test "what contracts write for those who try them" {
+  provide { stellar.testing.Local } {
+    let t = stellar.testing.start()?
+    t.deploy("tour", "tour", "[]")?
+    let _ = t.call("tour", "moment", "[]")?
+    assert t.logs == ["@tour: someone asks for the moment", "@tour: the version is ${stellar.apply.NEWEST}"]
+    let _ = t.call("tour", "refuse", "[0]")?
+    assert t.logs.is_empty()
+  }
+}
+
+// the bytes of functions, without the words for people
+fn bare(functions: Vec<stellar.xdr.ScSpecFunctionV0>) -> Vec<u8> fails { stellar.xdr.Error } {
+  let out: Vec<u8> = []
+  for function in functions {
+    let f = function.clone()
+    f.doc.clear()
+    for i in 0..f.inputs.len() { f.inputs[i].doc.clear() }
+    stellar.xdr.ScSpecFunctionV0.write(f, mut out)?
+  }
+  out
+}
+
+test "an asset offers what the library asks it for" {
+  let functions: Vec<stellar.xdr.ScSpecFunctionV0> = []
+  for spec in [stellar.sdk.Token_SPEC, stellar.sdk.Asset_SPEC] {
+    // a mark and the length are in front
+    let at = stellar.sdk.MARK.len() + 4
+    while at < spec.len() { if stellar.xdr.ScSpecEntry.read(spec, mut at)? is .FunctionV0(f) { functions.push(f.clone()) } }
+  }
+  let known = stellar.wasm.asset()
+  assert functions.len() == known.exports.len()
+  assert bare(functions)? == bare(known.functions)?
+}

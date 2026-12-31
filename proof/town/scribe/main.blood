@@ -1,0 +1,30 @@
+namespace scribe
+
+/// Writes down what the validators are to change, where they look for it. It is small enough for
+/// a network that has just begun to run contracts.
+@derive(stellar.sdk.Contract)
+pub service Scribe {
+  fn write_down(text: stellar.sdk.Bytes) -> stellar.sdk.Bytes32
+
+  /// Writes it down where they look for something else.
+  fn write_as(name: stellar.sdk.Bytes32, text: stellar.sdk.Bytes)
+}
+
+pub layer Scribe.Live: Scribe needs { stellar.sdk.OnChain } {
+  fn write_down(text: stellar.sdk.Bytes) -> stellar.sdk.Bytes32 {
+    let hash = stellar.sdk.Crypto.sha256(text)
+    stellar.sdk.Storage.put(stellar.sdk.val(hash), stellar.sdk.val(text), .Temporary)
+    hash
+  }
+
+  fn write_as(name: stellar.sdk.Bytes32, text: stellar.sdk.Bytes) { stellar.sdk.Storage.put(stellar.sdk.val(name), stellar.sdk.val(text), .Temporary) }
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Scribe.Live } { Scribe.call(op, args) }
+}

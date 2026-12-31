@@ -1,0 +1,300 @@
+namespace proof
+
+/// A contract in Blood and its twin, which was written in Rust with the official library.
+struct Twins {
+  s: stellar.sandbox.Sandbox
+  // who pays, and all who agree to what they are asked for, the one who pays first
+  people: Vec<stellar.tx.Key>
+  // ours first
+  contracts: [stellar.xdr.ScAddress; 2]
+  interface: stellar.wasm.Interface
+}
+
+fn Twins.new(ours: Vec<u8>, theirs: Vec<u8>, args: str, people: Vec<stellar.tx.Key>) -> Twins needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails {
+  stellar.sandbox.Problem, stellar.sandbox.Refusal, stellar.values.Unreadable, stellar.wasm.Refused
+} {
+  let s = stellar.sandbox.Sandbox.new(stellar.apply.NEWEST)?
+  for person in people { s.fund(person)? }
+  let interface = stellar.wasm.read_interface(ours)?
+  let given = if interface.function("__constructor") is .Some(_) { read_args(interface, "__constructor", args)? } else { [] }
+  let first = s.deploy(people[0], ours, given)?
+  let second = s.deploy(people[0], theirs, given)?
+  Twins { s, people: people.clone(), contracts: [first, second], interface }
+}
+
+fn read_args(interface: stellar.wasm.Interface, name: str, json: str) -> Vec<stellar.xdr.ScVal> fails { stellar.values.Unreadable } {
+  let function = interface.function(name) ?? fail stellar.values.Unreadable { text: "there is no function $name" }
+  stellar.values.read_args(json, function, interface.types)?
+}
+
+// what a call does, as text, with `it` in the place of the address of the contract
+fn Twins.one(mut t: Twins, i: u64, name: str, args: Vec<stellar.xdr.ScVal>) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { stellar.sandbox.Problem } {
+  let done = t.s.call(t.people[0], t.contracts[i], name, args, t.people) catch {
+    stellar.sandbox.Refusal { error, .. } => return stellar.values.explain(error),
+    stellar.sandbox.Problem { text } => fail stellar.sandbox.Problem { text },
+  }
+  let out = stellar.values.show(done.value)
+  for event in done.events {
+    let .V0(body) = event.body
+    out.push(if event.contract_id == contract_id(t.contracts[i]) { "\nit says" } else { "\nanother says" })
+    for topic in body.topics { out.push(" ${stellar.values.show(topic)}") }
+    out.push(" ${stellar.values.show(body.data)}")
+  }
+  out.replace(stellar.values.show_address(t.contracts[i]), "it")
+}
+
+fn contract_id(address: stellar.xdr.ScAddress) -> Option<[u8; 32]> { if address is .Contract(id) { .Some(id) } else { .None } }
+
+// calls the same function of both, and gives what both of them do
+fn Twins.both(mut t: Twins, name: str, args: str) -> str needs { stellar.apply.Contracts, stellar.apply.Rehearsals, std.test.Asserts } fails {
+  stellar.sandbox.Problem, stellar.values.Unreadable
+} {
+  let given = read_args(t.interface, name, args)?
+  let ours = t.one(0, name, given)?
+  let theirs = t.one(1, name, given)?
+  assert "$name: $ours" == "$name: $theirs"
+  ours
+}
+
+const ALL: str = """
+  {"flag":true,"small":4294967295,"small_signed":-2147483648,"wide":18446744073709551615,"wide_signed":-9223372036854775808,
+  "moment":1750000000,"span":72057594037927936,"large":"340282366920938463463374607431768211455","amount":"-170141183460469231731687303715884105728",
+  "huge":"115792089237316195423570985008687907853269984665640564039457584007913129639935","huge_signed":"-5","data":"00ff10",
+  "hash":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","text":"hello there","name":"a_name_with_more_than_nine",
+  "who":"GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ","target":"MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUAAAAAAAAAAAACJUQ",
+  "maybe":null,"list":[1,2,3],"table":{"b":"2","a":"-1"},"pair":[7,"seven"]}
+  """
+
+const SMALL: str = """
+  {"flag":false,"small":0,"small_signed":-1,"wide":72057594037927935,"wide_signed":-36028797018963968,"moment":0,"span":0,
+  "large":72057594037927935,"amount":-36028797018963969,"huge":0,"huge_signed":0,"data":"",
+  "hash":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","text":"","name":"a",
+  "who":"CA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUWDA","target":"GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ",
+  "maybe":0,"list":[],"table":{},"pair":[0,""]}
+  """
+
+test "a contract in Blood does what its twin in Rust does" {
+  provide { stellar.testing.Local } {
+    let ours = stellar.build.build("exercise", FOLDER)?
+    let theirs = std.sys.Fs.read("proof/testdata/official/exercise.wasm")?
+    let someone = stellar.sandbox.person("someone")
+    let me = stellar.values.show_address(someone.address())
+    let t = Twins.new(ours, theirs, "[\"$me\",5]", [someone])?
+    assert t.both("owner", "[]")? == "\"$me\""
+    let _ = t.both("everything", "[$ALL]")?
+    let _ = t.both("everything", "[$SMALL]")?
+    for shape in ["\"Nothing\"", "{\"Square\":5}", "{\"Rectangle\":[2,3]}", "{\"Drawing_with_a_long_name\":{\"x\":-1,\"y\":9}}"] {
+      let _ = t.both("shape", "[$shape]")?
+    }
+    for color in ["\"Red\"", "\"Green\"", "\"Blue\""] { let _ = t.both("color", "[$color]")? }
+    assert t.both("any", "[{\"vec\":[{\"u32\":1},null,true]}]")? == "[1,null,true]"
+    assert t.both("nothing", "[]")? == "null"
+    assert t.both("many", "[1,2,3,4,5,6,7,8,9,1]")? == "\"1234567891\""
+    assert t.both("divide", "[7,2]")? == "3"
+    assert t.both("divide", "[7,0]")? == "error 1 of the contract"
+    for why in 0..4 { let _ = t.both("refuse", "[$why]")? }
+    for a in ["0", "1", "7", "18446744073709551616", "340282366920938463463374607431768211455"] {
+      for b in ["0", "1", "3", "18446744073709551615", "340282366920938463463374607431768211455"] {
+        for operation in 0..5 { let _ = t.both("count", "[$operation,\"$a\",\"$b\"]")? }
+      }
+    }
+    for a in ["0", "-1", "7", "-18446744073709551616", "170141183460469231731687303715884105727", "-170141183460469231731687303715884105728"] {
+      for b in ["0", "1", "-1", "-3", "18446744073709551615", "-170141183460469231731687303715884105728"] {
+        for operation in 0..5 { let _ = t.both("count_signed", "[$operation,\"$a\",\"$b\"]")? }
+      }
+    }
+    for operation in 0..5 { for b in ["3", "0"] { let _ = t.both("count_wide", "[$operation,\"36893488147419103232\",$b]")? } }
+    for place in ["Temporary", "Persistent", "Instance"] {
+      assert t.both("keep", "[\"$place\",\"thing\",5]")? == "null"
+      assert t.both("keep", "[\"$place\",\"thing\",\"18446744073709551615\"]")? == "\"5\""
+      assert t.both("keep", "[\"$place\",\"thing\",null]")? == "\"18446744073709551615\""
+      assert t.both("keep", "[\"$place\",\"thing\",null]")? == "null"
+    }
+    assert t.both("tell", "[\"$me\",\"$me\",\"-5\",\"bread\"]")? == """
+      null
+      it says "paid" "$me" "$me" {"amount":"-5","what_for_exactly":"bread"}
+      it says "moved" "knight" [1,18]
+      it says "a_very_long_name_of_an_event" 3
+      it says "piece" "promoted_to_queen" "pawn" {"at":63}
+      it says 4
+      """
+    let _ = t.both("agree", "[\"$me\",5]")?
+    // no contract can call itself, so each language gets another one to talk to
+    let given = read_args(t.interface, "__constructor", "[\"$me\",5]")?
+    for wasm in [ours, theirs] {
+      let other = stellar.values.show_address(t.s.deploy(someone, wasm, given)?)
+      assert t.both("ask", "[\"$other\",9,2]")? == "4"
+      assert t.both("ask", "[\"$other\",9,0]")? == "error 1 of the contract"
+      let _ = t.both("ask_everything", "[\"$other\",$ALL]")?
+    }
+    let _ = t.both("hashes", "[\"00ff\"]")?
+    let _ = t.both("lists", "[[1,2,3],4]")?
+    let _ = t.both("lists", "[[1,5,3],4]")?
+    for i in 0..2 {
+      let network = std.enc.hex_str(stellar.sandbox.network_id())
+      let said = t.one(i, "ledger", [])?
+      assert said == "[${t.s.sequence()},\"${t.s.ledger.header.scp_value.close_time}\",\"$network\",\"it\"]"
+    }
+
+    // values of the wrong form, which only a call that was not made from the description has
+    let wrong = [
+      ("shape", "[{\"vec\":[{\"symbol\":\"Circle\"}]}]"),
+      ("shape", "[{\"vec\":[{\"symbol\":\"Square\"}]}]"),
+      ("shape", "[{\"vec\":[{\"symbol\":\"Square\"},{\"u32\":1},{\"u32\":2}]}]"),
+      ("shape", "[{\"vec\":[]}]"),
+      ("shape", "[{\"u32\":1}]"),
+      ("color", "[{\"u32\":3}]"),
+      ("color", "[{\"i32\":1}]"),
+      ("many", "[{\"u32\":3}]"),
+      ("divide", "[{\"u32\":3},{\"u64\":3}]"),
+      ("everything", "[{\"map\":[]}]"),
+      ("lists", "[{\"vec\":[{\"u64\":3}]},{\"u32\":3}]"),
+      ("hashes", "[{\"string\":\"abc\"}]"),
+      ("check", "[{\"bytes\":\"00\"},{\"bytes\":\"00\"},{\"bytes\":\"00\"}]"),
+      ("count", "[{\"u32\":1},{\"i128\":1},{\"u128\":1}]"),
+      ("agree", "[{\"symbol\":\"abc\"},{\"i128\":1}]"),
+    ]
+    for case in wrong {
+      let given = stellar.values.read("{\"vec\":${case.1}}", .Val, [])?
+      let .Vec(.Some(args)) = given else { continue }
+      let refused: Vec<bool> = []
+      for contract in t.contracts {
+        refused.push(try { t.s.call(someone, contract, case.0, args, [someone])?; false } catch {
+          stellar.sandbox.Refusal { .. } => true,
+          stellar.sandbox.Problem { text } => fail stellar.sandbox.Problem { text },
+        })
+      }
+      // what is inside of a list is only looked at when it is taken out
+      let expected = case.0 != "lists"
+      assert "${case.0}${case.1} $refused" == "${case.0}${case.1} [$expected, $expected]"
+    }
+  }
+}
+
+test "a token in Blood does what its twin in Rust does" {
+  provide { stellar.testing.Local } {
+    let people = [stellar.sandbox.person(name) for name in ["minter", "anna", "ben"]]
+    let minter = stellar.values.show_address(people[0].address())
+    let anna = stellar.values.show_address(people[1].address())
+    let ben = stellar.values.show_address(people[2].address())
+    let one_of_ben = stellar.values.show_address(.MuxedAccount(stellar.xdr.MuxedEd25519Account { id: 77, ed25519: people[2].public() }))
+    let ours = stellar.build.build("token", FOLDER)?
+    let theirs = std.sys.Fs.read("proof/testdata/official/token.wasm")?
+    let t = Twins.new(ours, theirs, "[\"$minter\",7,\"A small coin\",\"SMALL\"]", people)?
+    assert t.both("minter", "[]")? == "\"$minter\""
+    assert t.both("decimals", "[]")? == "7"
+    assert t.both("name", "[]")? == "\"A small coin\""
+    assert t.both("symbol", "[]")? == "\"SMALL\""
+    assert t.both("balance", "[\"$anna\"]")? == "\"0\""
+
+    assert t.both("mint", "[\"$anna\",\"1000\"]")? == """
+      null
+      it says "mint" "$anna" "1000"
+      """
+    assert t.both("mint", "[\"$anna\",\"-1\"]")? == "error 1 of the contract"
+    assert t.both("balance", "[\"$anna\"]")? == "\"1000\""
+
+    assert t.both("transfer", "[\"$anna\",\"$ben\",\"300\"]")? == """
+      null
+      it says "transfer" "$anna" "$ben" {"amount":"300"}
+      """
+    assert t.both("transfer", "[\"$anna\",\"$one_of_ben\",\"1\"]")? == """
+      null
+      it says "transfer" "$anna" "$ben" {"amount":"1","to_muxed_id":"77"}
+      """
+    assert t.both("transfer", "[\"$anna\",\"$ben\",\"700\"]")? == "error 2 of the contract"
+    assert t.both("transfer", "[\"$anna\",\"$ben\",\"-1\"]")? == "error 1 of the contract"
+    let _ = t.both("transfer", "[\"$anna\",\"$anna\",\"699\"]")?
+    assert t.both("balance", "[\"$anna\"]")? == "\"699\""
+
+    let later = t.s.sequence() + 1_000
+    assert t.both("approve", "[\"$anna\",\"$ben\",\"100\",$later]")? == """
+      null
+      it says "approve" "$anna" "$ben" ["100",$later]
+      """
+    assert t.both("approve", "[\"$anna\",\"$ben\",\"100\",1]")? == "error 4 of the contract"
+    assert t.both("allowance", "[\"$anna\",\"$ben\"]")? == "\"100\""
+    assert t.both("allowance", "[\"$ben\",\"$anna\"]")? == "\"0\""
+    assert t.both("transfer_from", "[\"$ben\",\"$anna\",\"$minter\",\"60\"]")? == """
+      null
+      it says "transfer" "$anna" "$minter" {"amount":"60"}
+      """
+    assert t.both("transfer_from", "[\"$ben\",\"$anna\",\"$minter\",\"41\"]")? == "error 3 of the contract"
+    assert t.both("burn_from", "[\"$ben\",\"$anna\",\"15\"]")? == """
+      null
+      it says "burn" "$anna" "15"
+      """
+    assert t.both("allowance", "[\"$anna\",\"$ben\"]")? == "\"25\""
+    let _ = t.both("approve", "[\"$anna\",\"$ben\",0,1]")?
+    assert t.both("allowance", "[\"$anna\",\"$ben\"]")? == "\"0\""
+    let soon = t.s.sequence() + 10
+    let _ = t.both("approve", "[\"$anna\",\"$ben\",5,$soon]")?
+    assert t.both("allowance", "[\"$anna\",\"$ben\"]")? == "\"5\""
+    t.s.wait(20)?
+    assert t.both("allowance", "[\"$anna\",\"$ben\"]")? == "\"0\""
+
+    let _ = t.both("burn", "[\"$anna\",\"24\"]")?
+    assert t.both("burn", "[\"$anna\",\"601\"]")? == "error 2 of the contract"
+    assert t.both("balance", "[\"$anna\"]")? == "\"600\""
+    let _ = t.both("set_minter", "[\"$anna\"]")?
+    assert t.both("minter", "[]")? == "\"$anna\""
+    let _ = t.both("mint", "[\"$ben\",\"170141183460469231731687303715884105000\"]")?
+    // more than an amount can be
+    let _ = t.both("mint", "[\"$ben\",\"10000\"]")?
+  }
+}
+
+// each entry by itself, in the order of the names
+fn entries(wasm: [u8]) -> Vec<str> fails { stellar.wasm.Refused } {
+  let interface = stellar.wasm.read_interface(wasm)?
+  let out: Vec<str> = []
+  let all: Vec<stellar.xdr.ScSpecEntry> = [without_words(e) for e in interface.types]
+  for f in interface.functions { all.push(.FunctionV0(f.clone())) }
+  for e in interface.events { all.push(.EventV0(e.clone())) }
+  for entry in all {
+    let bytes: Vec<u8> = []
+    stellar.xdr.ScSpecEntry.write(entry, mut bytes) ?? fail stellar.wasm.Refused { reason: "an entry has no wire form" }
+    out.push(std.text.from_utf8_lossy(bytes))
+  }
+  out.sort()
+  out
+}
+
+// types that every contract gets from its library, which has its own words for them
+const SHARED: [str; 9] = [
+  "Context", "ContractContext", "CreateContractHostFnContext", "CreateContractWithConstructorHostFnContext",
+  "ContractExecutable", "ContractExecutableRef", "Executable", "InvokerContractAuthEntry", "SubContractInvocation",
+]
+
+fn is_shared(name: Vec<u8>) -> bool { SHARED.to_vec().contains(std.text.from_utf8_lossy(name)) }
+
+fn without_words(entry: stellar.xdr.ScSpecEntry) -> stellar.xdr.ScSpecEntry {
+  match entry {
+    .UdtStructV0(s) if is_shared(s.name) => {
+      let fields = [stellar.xdr.ScSpecUdtStructFieldV0 { doc: [], ..f.clone() } for f in s.fields]
+      .UdtStructV0(stellar.xdr.ScSpecUdtStructV0 { doc: [], fields, ..s.clone() })
+    },
+    .UdtUnionV0(u) if is_shared(u.name) => {
+      let cases: Vec<stellar.xdr.ScSpecUdtUnionCaseV0> = []
+      for c in u.cases {
+        cases.push(match c {
+          .VoidV0(empty) => .VoidV0(stellar.xdr.ScSpecUdtUnionCaseVoidV0 { doc: [], ..empty.clone() }),
+          .TupleV0(full) => .TupleV0(stellar.xdr.ScSpecUdtUnionCaseTupleV0 { doc: [], ..full.clone() }),
+        })
+      }
+      .UdtUnionV0(stellar.xdr.ScSpecUdtUnionV0 { doc: [], cases, ..u.clone() })
+    },
+    other => other.clone(),
+  }
+}
+
+test "a contract in Blood describes itself as its twin in Rust does" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    for name in ["account", "counter", "exercise", "pool", "token", "tour"] {
+      let ours = entries(stellar.build.build(name, FOLDER)?)?
+      let theirs = entries(std.sys.Fs.read("proof/testdata/official/$name.wasm")?)?
+      assert ours.len() == theirs.len()
+      for i in 0..ours.len() { assert ours[i] == theirs[i] }
+    }
+  }
+}

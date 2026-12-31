@@ -1,0 +1,46 @@
+namespace sandbox
+
+/// The pages of the web under which programs find a network: `/rpc` for questions,
+/// `/friendbot?addr=ADDRESS` for lumens, `/wait?ledgers=NUMBER` to let ledgers go by at once,
+/// and `/wait?seconds=NUMBER` to let time go by.
+layer Web: http.App needs { stellar.client.Server } {
+  fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/", 1)?
+    b.add(.Post, "/rpc", 2)?
+    b.add(.Post, "/friendbot", 3)?
+    b.add(.Get, "/friendbot", 4)?
+    b.add(.Post, "/wait", 5)?
+  }
+
+  fn handle(mut req: http.Request) -> http.Response {
+    // pages of any site may use it, as there is nothing of value here
+    let everyone = http.CorsConfig { allow_origins: ["*"], allow_methods: "GET, POST", allow_headers: "*" }
+    if req.cors_preflight(everyone) is .Some(answer) { return answer }
+    let answer = answer_to(req)
+    req.apply_cors(mut answer, everyone)
+    answer
+  }
+}
+
+fn answer_to(req: http.Request) -> http.Response needs { stellar.client.Server } {
+  if req.route_id() == http.NO_ROUTE { return http.Response.status(req.match_status) }
+  let page = std.bytes.to_str(req.path()) ?? return wrong("the address is no text")
+  let answer = try {
+    if page == "/" || page == "/rpc" {
+      let question = std.bytes.to_str(req.body_bytes()) ?? return wrong("the question is no text")
+      stellar.client.Server.ask(question)?
+    } else {
+      let query = std.bytes.to_str(req.query()) ?? return wrong("the address is no text")
+      stellar.client.Server.get("$page?$query")?
+    }
+  } catch { why => return wrong(why.text) }
+  http.Response.text(200, answer).with_content_type(JSON)
+}
+
+const JSON: str = "application/json"
+
+// in the form in which programs look for what went wrong with their lumens
+fn wrong(why: str) -> http.Response {
+  let detail = std.json.Value.Str { value: why.clone() }.encode()
+  http.Response.text(400, "{\"status\":400,\"title\":\"Bad Request\",\"detail\":$detail}").with_content_type(JSON)
+}

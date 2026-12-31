@@ -1,0 +1,88 @@
+namespace account
+
+/// Why the account does not agree to something.
+@derive(stellar.sdk.Failure, Copy)
+pub enum Error {
+  /// Fewer of its keys signed than it takes.
+  NotEnough
+  /// A key signed that does not belong to it.
+  Unknown
+  /// Those who signed are not in the order of their keys, or one is there twice.
+  OutOfOrder
+  /// No keys, keys that are not in order, or more of them needed than there are.
+  Unusable
+}
+
+/// What one of the keys says to it.
+@derive(stellar.sdk.Value, Copy)
+pub struct Signed { key: stellar.sdk.Bytes32, signature: stellar.sdk.Bytes64 }
+
+/// Whose keys they are, and how many of them it takes.
+@derive(stellar.sdk.Value, Copy)
+pub struct Owners { keys: stellar.sdk.Vec<stellar.sdk.Bytes32>, needed: u32 }
+
+/// An account that several people share. Enough of them have to sign for whatever it does,
+/// and all of them for who they are.
+@derive(stellar.sdk.Contract)
+pub service Account {
+  fn constructor(owners: Owners) fails { Error }
+
+  fn owners() -> Owners
+
+  /// Gives the account to others.
+  fn change(owners: Owners) fails { Error }
+
+  /// The network asks this when a contract wants something of the account.
+  fn check_auth(payload: stellar.sdk.Bytes32, signed: stellar.sdk.Vec<Signed>, contexts: stellar.sdk.Vec<stellar.sdk.Context>) fails { Error }
+}
+
+const OWNERS: stellar.sdk.Item<Owners> = stellar.sdk.Item.instance("Owners")
+
+pub layer Account.Live: Account needs { stellar.sdk.Env, stellar.sdk.Ledger, stellar.sdk.Storage, stellar.sdk.Auth, stellar.sdk.Crypto } {
+  fn constructor(owners: Owners) fails { Error } { keep(owners)? }
+
+  fn owners() -> Owners { OWNERS.read() }
+
+  fn change(owners: Owners) fails { Error } {
+    stellar.sdk.Ledger.contract().require_auth()
+    keep(owners)?
+  }
+
+  fn check_auth(payload: stellar.sdk.Bytes32, signed: stellar.sdk.Vec<Signed>, contexts: stellar.sdk.Vec<stellar.sdk.Context>) fails { Error } {
+    let owners = OWNERS.read()
+    let count = signed.len()
+    let last: Option<stellar.sdk.Bytes32> = .None
+    for i in 0..count {
+      let one = signed.at(i)
+      if last is .Some(before) && !(stellar.sdk.compare(before, one.key) is .Less) { fail .OutOfOrder }
+      if !owners.keys.contains(one.key) { fail .Unknown }
+      stellar.sdk.Crypto.verify_ed25519(one.key, payload.bytes(), one.signature)
+      last = .Some(one.key)
+    }
+    let needed = if concerns_owners(contexts) { owners.keys.len() } else { owners.needed.to_u64() }
+    if count < needed { fail .NotEnough }
+  }
+}
+
+fn keep(owners: Owners) needs { stellar.sdk.Env, stellar.sdk.Storage } fails { Error } {
+  let count = owners.keys.len()
+  if owners.needed == 0 || owners.needed.to_u64() > count { fail .Unusable }
+  for i in 1..count { if !(stellar.sdk.compare(owners.keys.at(i - 1), owners.keys.at(i)) is .Less) { fail .Unusable } }
+  OWNERS.put(owners)
+}
+
+// whatever is asked of the account itself
+fn concerns_owners(contexts: stellar.sdk.Vec<stellar.sdk.Context>) -> bool needs { stellar.sdk.Env, stellar.sdk.Ledger } {
+  let own = stellar.sdk.Ledger.contract()
+  for i in 0..contexts.len() { if contexts.at(i) is .Contract(call) && stellar.sdk.same(call.contract, own) { return true } }
+  false
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Account.Live } { Account.call(op, args) }
+}

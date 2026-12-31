@@ -1,0 +1,78 @@
+namespace stellar.sdk
+
+/// Why a function of a contract says no, as a number that the caller sees.
+///
+/// `@derive(stellar.sdk.Failure)` numbers the cases of an enum from 1 on, or as
+/// `@stellar.sdk.Failure(code: 5)` on a case says.
+@deriver(derive_failure, attrs: Failure.Attrs, uses: [
+  Spec, Entry, no_case, Spec.named, Spec.entry, Spec.number, Spec.numbered, Spec.close,
+])
+pub trait Failure {
+  fn code(x: Self) -> u32
+  fn from_code(code: u32) -> Self
+  fn describe(mut s: Spec)
+}
+
+/// An error that is only a number, for contracts that do not name theirs.
+@derive(Copy, Eq)
+pub struct Error { pub code: u32 }
+
+impl Failure for Error {
+  fn code(x: Error) -> u32 { x.code }
+  fn from_code(code: u32) -> Error { Error { code } }
+  fn describe(mut s: Spec) { s.kind(.Error) }
+}
+
+/// How a call to another contract failed.
+@derive(Copy, Eq)
+pub enum CallFailed {
+  /// The contract said no, with this number.
+  Refused(u32)
+
+  /// There is no answer: the code stopped, somebody had not agreed, or the contract has no
+  /// such function. Or the answer is not of the type that was agreed.
+  Broken
+}
+
+/// What a call through `Calls.try_call` gave back, if it did not fail. What is inside of a
+/// struct, a list or a map is only looked at when it is read, and stops this contract if it is
+/// not what was agreed.
+pub fn Val.outcome<T: Value>(v: Val) -> T needs { Env } fails { CallFailed } {
+  // an error of a contract has nothing between its kind and its number
+  if v.bits & 0xffff_ffff == FAILED { fail CallFailed.Refused(v.high()) }
+  if v.kind() == FAILED || !Value.fits<T>(v, { ask: Ask, a: u64, b: u64 => answer(ask, a, b) }) { fail CallFailed.Broken }
+  v.read<T>()
+}
+
+@derive(Copy)
+pub struct Failure.Attrs {
+  /// On a case: its number.
+  pub code: u32 = 0,
+}
+
+@budget(max_steps: 8000000)
+pub fn derive_failure(s: std.meta.Schema) -> std.meta.DerivePlan {
+  try { failure_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+fn failure_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+  std.meta.check_target_non_generic(s, "stellar.sdk.Failure")?
+  let info = std.meta.def_info(s, s.target)
+  let std.meta.DefShape.Enum { variants, .. } = info.shape else { fail refuse("", "the errors of a contract are an enum") }
+  let codes = codes_of(variants, 1)?
+  let b = std.meta.builder(s)
+  let x = std.meta.param(mut b, 0)
+  let arms = [std.meta.arm(
+    mut b,
+    std.meta.variant_bind_pat(mut b, s.target, variants[i].name, "", variants[i].fields),
+    std.meta.uint_lit(mut b, codes[i].to_u64()),
+  ) for i in 0..variants.len()]
+  let code = quote { match $x { ..$arms } }
+  let from = from_codes(mut b, s.target, variants, codes, x, std.meta.declared_use(s, "stellar.sdk.no_case")?)
+  let about = numbered(mut b, s, info, "Error", variants, codes)?
+  std.meta.emit(b, [
+    std.meta.ImplFn { name: "code", overflow: .Default, body: code },
+    std.meta.ImplFn { name: "from_code", overflow: .Default, body: from },
+    std.meta.ImplFn { name: "describe", overflow: .Default, body: about },
+  ])
+}

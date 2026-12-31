@@ -1,0 +1,5 @@
+Package {
+  name: "tour"
+  ffi: Ffi { symbols: ["contract"] }
+  deps: [Dep { name: "stellar.sdk", allow_ffi: true }]
+}

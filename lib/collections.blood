@@ -1,0 +1,167 @@
+namespace stellar.sdk
+
+/// A list that the host keeps. A copy is a copy: changing one leaves the others as
+/// they are.
+@derive(Copy)
+pub struct Vec<T> { priv val: Val }
+
+impl<T: Value> Value for Vec<T> {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(LARGE_VEC)
+    Vec { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.vec()
+    Value.describe<T>(mut s)
+  }
+}
+
+pub fn Vec.new<T>() -> Vec<T> needs { Env } { Vec { val: Val { bits: Env.vec_new() } } }
+
+/// A list of these items, which can be up to 12: `Vec.of([a, b, c])`.
+pub fn Vec.of<T: Value, S: Several<T>>(items: S) -> Vec<T> needs { Env } {
+  let val = items.together(
+    { ask: Ask, a: u64, b: u64 => answer(ask, a, b) },
+    { fill: Fill, names: [u8], mut words: [u64] => answer_many(fill, names, mut words) },
+  )
+  Vec { val }
+}
+
+pub fn Vec.len<T>(v: Vec<T>) -> u64 needs { Env } { Env.vec_len(v.val.bits) >> 32 }
+
+pub fn Vec.is_empty<T>(v: Vec<T>) -> bool needs { Env } { v.len() == 0 }
+
+/// The item at place `i`, which has to exist.
+pub fn Vec.at<T: Value>(v: Vec<T>, i: u64) -> T needs { Env } { Val { bits: Env.vec_get(v.val.bits, small_u32(i.to_u32())) }.read<T>() }
+
+pub fn Vec.first<T: Value>(v: Vec<T>) -> Option<T> needs { Env } {
+  if v.is_empty() { .None } else { .Some(Val { bits: Env.vec_front(v.val.bits) }.read<T>()) }
+}
+
+pub fn Vec.last<T: Value>(v: Vec<T>) -> Option<T> needs { Env } {
+  if v.is_empty() { .None } else { .Some(Val { bits: Env.vec_back(v.val.bits) }.read<T>()) }
+}
+
+pub fn Vec.push<T: Value>(mut v: Vec<T>, x: T) needs { Env } { v.val = Val { bits: Env.vec_push_back(v.val.bits, val(x).bits) } }
+
+/// Takes the last item off.
+pub fn Vec.pop<T: Value>(mut v: Vec<T>) -> Option<T> needs { Env } {
+  let last = v.last()
+  if last is .Some(_) { v.val = Val { bits: Env.vec_pop_back(v.val.bits) } }
+  last
+}
+
+pub fn Vec.push_front<T: Value>(mut v: Vec<T>, x: T) needs { Env } { v.val = Val { bits: Env.vec_push_front(v.val.bits, val(x).bits) } }
+
+/// Takes the first item off.
+pub fn Vec.pop_front<T: Value>(mut v: Vec<T>) -> Option<T> needs { Env } {
+  let first = v.first()
+  if first is .Some(_) { v.val = Val { bits: Env.vec_pop_front(v.val.bits) } }
+  first
+}
+
+/// Puts `x` in the place of item `i`.
+pub fn Vec.set<T: Value>(mut v: Vec<T>, i: u64, x: T) needs { Env } {
+  v.val = Val { bits: Env.vec_put(v.val.bits, small_u32(i.to_u32()), val(x).bits) }
+}
+
+/// Puts `x` in front of item `i`.
+pub fn Vec.insert<T: Value>(mut v: Vec<T>, i: u64, x: T) needs { Env } {
+  v.val = Val { bits: Env.vec_insert(v.val.bits, small_u32(i.to_u32()), val(x).bits) }
+}
+
+pub fn Vec.remove<T>(mut v: Vec<T>, i: u64) needs { Env } { v.val = Val { bits: Env.vec_del(v.val.bits, small_u32(i.to_u32())) } }
+
+pub fn Vec.append<T>(mut v: Vec<T>, more: Vec<T>) needs { Env } { v.val = Val { bits: Env.vec_append(v.val.bits, more.val.bits) } }
+
+/// The items from place `from` up to `end`, which is not included.
+pub fn Vec.slice<T>(v: Vec<T>, from: u64, end: u64) -> Vec<T> needs { Env } {
+  Vec { val: Val { bits: Env.vec_slice(v.val.bits, small_u32(from.to_u32()), small_u32(end.to_u32())) } }
+}
+
+/// Where `x` is for the first time.
+pub fn Vec.index_of<T: Value>(v: Vec<T>, x: T) -> Option<u64> needs { Env } {
+  let at = Val { bits: Env.vec_first_index_of(v.val.bits, val(x).bits) }
+  if at.is_void() { .None } else { .Some(at.high().to_u64()) }
+}
+
+/// Where `x` is for the last time.
+pub fn Vec.last_index_of<T: Value>(v: Vec<T>, x: T) -> Option<u64> needs { Env } {
+  let at = Val { bits: Env.vec_last_index_of(v.val.bits, val(x).bits) }
+  if at.is_void() { .None } else { .Some(at.high().to_u64()) }
+}
+
+/// Where `x` is in a list that is in order, or else the place where it belongs. For long
+/// lists this is much faster than `index_of`.
+pub fn Vec.search<T: Value>(v: Vec<T>, x: T) -> Result<u64, u64> needs { Env } {
+  let found = Env.vec_binary_search(v.val.bits, val(x).bits)
+  let at = found & 0xffff_ffff
+  if found >> 32 == 0 { .Err(at) } else { .Ok(at) }
+}
+
+pub fn Vec.contains<T: Value>(v: Vec<T>, x: T) -> bool needs { Env } { v.index_of(x) is .Some(_) }
+
+/// A map that the host keeps, in the order of its keys. A copy is a copy: changing
+/// one leaves the others as they are.
+@derive(Copy)
+pub struct Map<K, V> { priv val: Val }
+
+impl<K: Value, V: Value> Value for Map<K, V> {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(LARGE_MAP)
+    Map { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_MAP }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.map()
+    Value.describe<K>(mut s)
+    Value.describe<V>(mut s)
+  }
+}
+
+pub fn Map.new<K, V>() -> Map<K, V> needs { Env } { Map { val: Val { bits: Env.map_new() } } }
+
+/// A map with these keys and their values. If a key is there twice, its last value counts.
+pub fn Map.of<K: Value, V: Value>(pairs: [(K, V)]) -> Map<K, V> needs { Env } {
+  let out = Map.new<K, V>()
+  for pair in pairs { out.set(pair.0, pair.1) }
+  out
+}
+
+pub fn Map.len<K, V>(m: Map<K, V>) -> u64 needs { Env } { Env.map_len(m.val.bits) >> 32 }
+
+pub fn Map.is_empty<K, V>(m: Map<K, V>) -> bool needs { Env } { m.len() == 0 }
+
+pub fn Map.contains<K: Value, V>(m: Map<K, V>, key: K) -> bool needs { Env } { Env.map_has(m.val.bits, val(key).bits) == TRUE }
+
+pub fn Map.get<K: Value, V: Value>(m: Map<K, V>, key: K) -> Option<V> needs { Env } {
+  let k = val(key).bits
+  if Env.map_has(m.val.bits, k) != TRUE { return .None }
+  .Some(Val { bits: Env.map_get(m.val.bits, k) }.read<V>())
+}
+
+pub fn Map.set<K: Value, V: Value>(mut m: Map<K, V>, key: K, x: V) needs { Env } {
+  m.val = Val { bits: Env.map_put(m.val.bits, val(key).bits, val(x).bits) }
+}
+
+/// Takes out what is under `key`, which has to exist.
+pub fn Map.remove<K: Value, V>(mut m: Map<K, V>, key: K) needs { Env } { m.val = Val { bits: Env.map_del(m.val.bits, val(key).bits) } }
+
+/// The key at place `i`.
+pub fn Map.key_at<K: Value, V>(m: Map<K, V>, i: u64) -> K needs { Env } {
+  Val { bits: Env.map_key_by_pos(m.val.bits, small_u32(i.to_u32())) }.read<K>()
+}
+
+/// The value at place `i`.
+pub fn Map.value_at<K, V: Value>(m: Map<K, V>, i: u64) -> V needs { Env } {
+  Val { bits: Env.map_val_by_pos(m.val.bits, small_u32(i.to_u32())) }.read<V>()
+}
+
+pub fn Map.keys<K, V>(m: Map<K, V>) -> Vec<K> needs { Env } { Vec { val: Val { bits: Env.map_keys(m.val.bits) } } }
+
+pub fn Map.values<K, V>(m: Map<K, V>) -> Vec<V> needs { Env } { Vec { val: Val { bits: Env.map_values(m.val.bits) } } }

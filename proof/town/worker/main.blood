@@ -1,0 +1,136 @@
+namespace worker
+
+@derive(stellar.sdk.Failure, Copy)
+pub enum Trouble {
+  Tired
+  Bored
+}
+
+/// Does to a ledger whatever a contract can do, as much of it as the caller wants.
+@derive(stellar.sdk.Contract)
+pub service Worker {
+  /// Keeps some bytes under a number: for a while, for long, or together with the contract.
+  fn keep(kind: u32, key: u32, size: u32)
+
+  fn drop(kind: u32, key: u32)
+
+  /// How many bytes there are under a number.
+  fn look(kind: u32, key: u32) -> u32
+
+  fn prolong(kind: u32, key: u32, low: u32, to: u32)
+
+  /// Pays longer for a contract and its code.
+  fn prolong_contract(other: stellar.sdk.Address, low: u32, to: u32)
+
+  fn tell(count: u32, size: u32)
+
+  fn toil(rounds: u32) -> stellar.sdk.Bytes32
+
+  fn refuse(why: u32) fails { Trouble }
+
+  fn crash()
+
+  /// Keeps a number that nobody can know before.
+  fn chance(key: u32) -> u64
+
+  /// Keeps what time it is.
+  fn moment(key: u32) -> (u32, u64)
+
+  fn agree(a: stellar.sdk.Address, b: stellar.sdk.Address, what: u32)
+
+  fn pass_on(other: stellar.sdk.Address, name: stellar.sdk.Symbol, args: stellar.sdk.Vec<stellar.sdk.Val>) -> stellar.sdk.Val
+
+  /// The same, and goes on if the other one fails.
+  fn pass_on_anyway(other: stellar.sdk.Address, name: stellar.sdk.Symbol, args: stellar.sdk.Vec<stellar.sdk.Val>)
+
+  fn hire(code: stellar.sdk.Bytes32, salt: stellar.sdk.Bytes32) -> stellar.sdk.Address
+
+  fn change(code: stellar.sdk.Bytes32)
+}
+
+fn durability(kind: u32) -> stellar.sdk.Durability {
+  match kind {
+    0 => .Temporary,
+    1 => .Persistent,
+    _ => .Instance,
+  }
+}
+
+pub layer Worker.Live: Worker needs { stellar.sdk.OnChain, stellar.sdk.Host } {
+  fn keep(kind: u32, key: u32, size: u32) {
+    let filled = stellar.sdk.Random.bytes(size)
+    stellar.sdk.Storage.put(stellar.sdk.val(key), stellar.sdk.val(filled), durability(kind))
+  }
+
+  fn drop(kind: u32, key: u32) { stellar.sdk.Storage.remove(stellar.sdk.val(key), durability(kind)) }
+
+  fn look(kind: u32, key: u32) -> u32 {
+    if !stellar.sdk.Storage.has(stellar.sdk.val(key), durability(kind)) { return 0 }
+    let held = stellar.sdk.Storage.get(stellar.sdk.val(key), durability(kind)).read<stellar.sdk.Bytes>()
+    held.len().to_u32()
+  }
+
+  fn prolong(kind: u32, key: u32, low: u32, to: u32) {
+    if kind < 2 { stellar.sdk.Storage.extend(stellar.sdk.val(key), durability(kind), low, to) } else { stellar.sdk.Storage.extend_contract(low, to) }
+  }
+
+  fn prolong_contract(other: stellar.sdk.Address, low: u32, to: u32) { stellar.sdk.Deploy.extend(other, .All, low, to) }
+
+  fn tell(count: u32, size: u32) {
+    let text = stellar.sdk.Random.bytes(size)
+    for i in 0..count { stellar.sdk.Events.publish(stellar.sdk.val((stellar.sdk.symbol("told"), i)), stellar.sdk.val(text)) }
+  }
+
+  fn toil(rounds: u32) -> stellar.sdk.Bytes32 {
+    let hash = stellar.sdk.Ledger.network()
+    for _ in 0..rounds { hash = stellar.sdk.Crypto.sha256(hash.bytes()) }
+    hash
+  }
+
+  fn refuse(why: u32) fails { Trouble } { if why == 0 { fail .Tired } else { fail .Bored } }
+
+  fn crash() { stellar.sdk.Storage.get(stellar.sdk.val(stellar.sdk.symbol("nowhere")), .Persistent).read<()>() }
+
+  fn chance(key: u32) -> u64 {
+    let number = stellar.sdk.Random.between(1, 1_000_000_000_000)
+    stellar.sdk.Storage.put(stellar.sdk.val(key), stellar.sdk.val(number), .Temporary)
+    number
+  }
+
+  fn moment(key: u32) -> (u32, u64) {
+    let now = (stellar.sdk.Ledger.sequence(), stellar.sdk.Ledger.timestamp())
+    stellar.sdk.Storage.put(stellar.sdk.val(key), stellar.sdk.val(now), .Persistent)
+    now
+  }
+
+  fn agree(a: stellar.sdk.Address, b: stellar.sdk.Address, what: u32) {
+    a.require_auth()
+    b.require_auth()
+  }
+
+  fn pass_on(other: stellar.sdk.Address, name: stellar.sdk.Symbol, args: stellar.sdk.Vec<stellar.sdk.Val>) -> stellar.sdk.Val {
+    stellar.sdk.Calls.call(other, name, stellar.sdk.val(args))
+  }
+
+  fn pass_on_anyway(other: stellar.sdk.Address, name: stellar.sdk.Symbol, args: stellar.sdk.Vec<stellar.sdk.Val>) {
+    let _ = stellar.sdk.Calls.try_call(other, name, stellar.sdk.val(args))
+  }
+
+  // the library makes contracts in a way that came with version 22
+  fn hire(code: stellar.sdk.Bytes32, salt: stellar.sdk.Bytes32) -> stellar.sdk.Address {
+    let deployer = stellar.sdk.val(stellar.sdk.Ledger.contract())
+    let made = stellar.sdk.Host.create_contract(deployer.to_bits(), stellar.sdk.val(code).to_bits(), stellar.sdk.val(salt).to_bits())
+    stellar.sdk.Val.from_bits(made).read<stellar.sdk.Address>()
+  }
+
+  fn change(code: stellar.sdk.Bytes32) { stellar.sdk.Deploy.upgrade(code) }
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Worker.Live } { Worker.call(op, args) }
+}

@@ -1,0 +1,266 @@
+namespace stellar.sdk
+
+/// An account or a contract.
+@derive(Copy)
+pub struct Address { priv val: Val }
+
+impl Value for Address {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(LARGE_ADDRESS)
+    Address { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_ADDRESS }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.kind(.Address) }
+}
+
+/// The address that `text` stands for: G... for an account, C... for a contract.
+pub fn Address.parse(text: stellar.sdk.String) -> Address needs { Env } { Address { val: Val { bits: Env.strkey_to_address(text.val.bits) } } }
+
+pub fn Address.to_string(a: Address) -> stellar.sdk.String needs { Env } { stellar.sdk.String { val: Val { bits: Env.address_to_strkey(a.val.bits) } } }
+
+/// The 32 bytes that make an address what it is.
+@derive(Copy)
+pub enum AddressBytes {
+  /// The key with which an account was opened. Its signature alone says nothing: the account
+  /// may have other signers by now. `require_auth` asks those that it has.
+  Account(Bytes32)
+
+  /// The number of a contract.
+  Contract(Bytes32)
+}
+
+/// What is in the address, unless it is of a kind that came after this library.
+pub fn Address.to_bytes(a: Address) -> Option<AddressBytes> needs { Env } {
+  let all = to_xdr(a)
+  // in front of the bytes are the type of the value and the kind of the address, each in four
+  // bytes, and for an account the kind of its key too
+  match (all.at(7), all.at(11), all.len()) {
+    (0, 0, 44) => .Some(.Account(Bytes32 { val: all.slice(12, 44).val })),
+    (1, _, 40) => .Some(.Contract(Bytes32 { val: all.slice(8, 40).val })),
+    _ => .None,
+  }
+}
+
+pub fn AddressBytes.address(b: AddressBytes) -> Address needs { Env } {
+  let (all, last) = match b {
+    .Account(key) => (Bytes.new([0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0]), key),
+    .Contract(number) => (Bytes.new([0, 0, 0, 18, 0, 0, 0, 1]), number),
+  }
+  all.append(last.bytes())
+  from_xdr<Address>(all)
+}
+
+/// An address, maybe with the number of one of many owners behind it.
+@derive(Copy)
+pub struct MuxedAddress { priv val: Val }
+
+impl Value for MuxedAddress {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() != LARGE_MUXED { v.expect(LARGE_ADDRESS) }
+    MuxedAddress { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(LARGE_ADDRESS, LARGE_MUXED) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.kind(.MuxedAddress) }
+}
+
+pub fn Address.to_muxed(a: Address) -> MuxedAddress { MuxedAddress { val: a.val } }
+
+/// The address that `text` stands for: that of an account or a contract, or M... and W... for
+/// those with a number. Since version 26.
+pub fn MuxedAddress.parse(text: stellar.sdk.String) -> MuxedAddress needs { Env } { MuxedAddress { val: Val { bits: Env.strkey_to_muxed_address(text.val.bits) } } }
+
+/// Since version 26.
+pub fn MuxedAddress.to_string(m: MuxedAddress) -> stellar.sdk.String needs { Env } { stellar.sdk.String { val: Val { bits: Env.muxed_address_to_strkey(m.val.bits) } } }
+
+/// The address without the number.
+pub fn MuxedAddress.address(m: MuxedAddress) -> Address needs { Env } {
+  if m.val.kind() == LARGE_ADDRESS { return Address { val: m.val } }
+  Address { val: Val { bits: Env.get_address_from_muxed_address(m.val.bits) } }
+}
+
+/// The number, if there is one.
+pub fn MuxedAddress.id(m: MuxedAddress) -> Option<u64> needs { Env } {
+  if m.val.kind() == LARGE_ADDRESS { return .None }
+  .Some(Val { bits: Env.get_id_from_muxed_address(m.val.bits) }.read<u64>())
+}
+
+/// A name of up to 32 letters, digits and underscores, as functions, topics and the
+/// keys of a struct have it.
+@derive(Copy)
+pub struct Symbol { priv val: Val }
+
+impl Value for Symbol {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() != SMALL_SYMBOL { v.expect(LARGE_SYMBOL) }
+    Symbol { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_SYMBOL, LARGE_SYMBOL) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.Symbol) }
+}
+
+/// A name of up to nine characters, which costs nothing to make.
+pub fn symbol(name: str) -> Symbol {
+  assert name.len() <= SMALL_LETTERS
+  Symbol { val: Val { bits: (packed(name) << 8) | SMALL_SYMBOL } }
+}
+
+/// A name of any length.
+pub fn Symbol.new(name: str) -> Symbol needs { Env } {
+  if name.len() <= SMALL_LETTERS { return symbol(name) }
+  Symbol { val: Val { bits: Env.symbol_new_from_linear_memory(name) } }
+}
+
+pub fn Symbol.len(s: Symbol) -> u64 needs { Env } {
+  if s.val.kind() == LARGE_SYMBOL { return Env.symbol_len(s.val.bits) >> 32 }
+  let count: u64 = 0
+  while count < SMALL_LETTERS && letter(s.val, count) != 0 { count += 1 }
+  count
+}
+
+/// Fills `out` with the letters from place `at` on.
+pub fn Symbol.read(s: Symbol, at: u64, mut out: [u8]) needs { Env } {
+  if s.val.kind() == LARGE_SYMBOL {
+    let _ = Env.symbol_copy_to_linear_memory(s.val.bits, small_u32(at.to_u32()), mut out)
+    return
+  }
+  assert at + out.len() <= s.len()
+  for i in 0..out.len() { out[i] = letter(s.val, at + i).to_u8() }
+}
+
+fn packed(name: str) -> u64 {
+  let body: u64 = 0
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    let code: u8 = if b == '_' {
+      1
+    } else if b >= '0' && b <= '9' {
+      b - '0' + 2
+    } else if b >= 'A' && b <= 'Z' {
+      b - 'A' + 12
+    } else {
+      assert b >= 'a' && b <= 'z'
+      b - 'a' + 38
+    }
+    body = (body << 6) | code.to_u64()
+  }
+  body
+}
+
+/// A text that the host keeps.
+@derive(Copy)
+pub struct String { priv val: Val }
+
+impl Value for stellar.sdk.String {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(LARGE_STRING)
+    stellar.sdk.String { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_STRING }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.kind(.String) }
+}
+
+pub fn String.new(text: str) -> stellar.sdk.String needs { Env } { stellar.sdk.String { val: Val { bits: Env.string_new_from_linear_memory(text) } } }
+
+/// The length in bytes.
+pub fn String.len(s: stellar.sdk.String) -> u64 needs { Env } { Env.string_len(s.val.bits) >> 32 }
+
+pub fn String.is_empty(s: stellar.sdk.String) -> bool needs { Env } { s.len() == 0 }
+
+/// Fills `out` with what is in the text from byte `at` on.
+pub fn String.read(s: stellar.sdk.String, at: u64, mut out: [u8]) needs { Env } {
+  let _ = Env.string_copy_to_linear_memory(s.val.bits, small_u32(at.to_u32()), mut out)
+}
+
+pub fn String.to_bytes(s: stellar.sdk.String) -> Bytes needs { Env } { Bytes { val: Val { bits: Env.string_to_bytes(s.val.bits) } } }
+
+/// Bytes that the host keeps. A copy is a copy: changing one leaves the others as
+/// they are.
+@derive(Copy)
+pub struct Bytes { priv val: Val }
+
+impl Value for Bytes {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(LARGE_BYTES)
+    Bytes { val: v }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_BYTES }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.kind(.Bytes) }
+}
+
+pub fn Bytes.new(data: [u8]) -> Bytes needs { Env } { Bytes { val: Val { bits: Env.bytes_new_from_linear_memory(data) } } }
+
+pub fn Bytes.len(b: Bytes) -> u64 needs { Env } { Env.bytes_len(b.val.bits) >> 32 }
+
+pub fn Bytes.is_empty(b: Bytes) -> bool needs { Env } { b.len() == 0 }
+
+/// The byte at place `i`, which has to exist.
+pub fn Bytes.at(b: Bytes, i: u64) -> u8 needs { Env } { (Env.bytes_get(b.val.bits, small_u32(i.to_u32())) >> 32).to_u8() }
+
+pub fn Bytes.first(b: Bytes) -> Option<u8> needs { Env } {
+  if b.is_empty() { .None } else { .Some((Env.bytes_front(b.val.bits) >> 32).to_u8()) }
+}
+
+pub fn Bytes.last(b: Bytes) -> Option<u8> needs { Env } {
+  if b.is_empty() { .None } else { .Some((Env.bytes_back(b.val.bits) >> 32).to_u8()) }
+}
+
+pub fn Bytes.push(mut b: Bytes, byte: u8) needs { Env } {
+  b.val = Val { bits: Env.bytes_push(b.val.bits, small_u32(byte.to_u32())) }
+}
+
+/// Takes the last byte off.
+pub fn Bytes.pop(mut b: Bytes) -> Option<u8> needs { Env } {
+  let last = b.last()
+  if last is .Some(_) { b.val = Val { bits: Env.bytes_pop(b.val.bits) } }
+  last
+}
+
+/// Puts `byte` in the place of byte `i`.
+pub fn Bytes.set(mut b: Bytes, i: u64, byte: u8) needs { Env } {
+  b.val = Val { bits: Env.bytes_put(b.val.bits, small_u32(i.to_u32()), small_u32(byte.to_u32())) }
+}
+
+/// Puts `data` in the place of what is there from byte `at` on. The bytes grow if it goes beyond
+/// their end, with zeros where nothing was.
+pub fn Bytes.write(mut b: Bytes, at: u64, data: [u8]) needs { Env } {
+  b.val = Val { bits: Env.bytes_copy_from_linear_memory(b.val.bits, small_u32(at.to_u32()), data) }
+}
+
+/// Puts `byte` in front of byte `i`.
+pub fn Bytes.insert(mut b: Bytes, i: u64, byte: u8) needs { Env } {
+  b.val = Val { bits: Env.bytes_insert(b.val.bits, small_u32(i.to_u32()), small_u32(byte.to_u32())) }
+}
+
+pub fn Bytes.remove(mut b: Bytes, i: u64) needs { Env } { b.val = Val { bits: Env.bytes_del(b.val.bits, small_u32(i.to_u32())) } }
+
+pub fn Bytes.append(mut b: Bytes, more: Bytes) needs { Env } {
+  b.val = Val { bits: Env.bytes_append(b.val.bits, more.val.bits) }
+}
+
+/// The bytes from place `from` up to `end`, which is not included.
+pub fn Bytes.slice(b: Bytes, from: u64, end: u64) -> Bytes needs { Env } {
+  Bytes { val: Val { bits: Env.bytes_slice(b.val.bits, small_u32(from.to_u32()), small_u32(end.to_u32())) } }
+}
+
+/// Fills `out` with the bytes from place `at` on.
+pub fn Bytes.read(b: Bytes, at: u64, mut out: [u8]) needs { Env } {
+  let _ = Env.bytes_copy_to_linear_memory(b.val.bits, small_u32(at.to_u32()), mut out)
+}
+
+pub fn Bytes.to_string(b: Bytes) -> stellar.sdk.String needs { Env } { stellar.sdk.String { val: Val { bits: Env.bytes_to_string(b.val.bits) } } }
+
+/// The bytes of any value, as XDR.
+pub fn to_xdr<T: Value>(x: T) -> Bytes needs { Env } { Bytes { val: Val { bits: Env.serialize_to_bytes(val(x).bits) } } }
+
+/// The value that `bytes` stand for, which stops the contract if it is not a `T`.
+pub fn from_xdr<T: Value>(bytes: Bytes) -> T needs { Env } { Val { bits: Env.deserialize_from_bytes(bytes.val.bits) }.read<T>() }

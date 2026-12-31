@@ -1,0 +1,53 @@
+namespace stellar.wasm
+
+/// What the contract of an asset of the network offers. It is a part of the network, so there is
+/// no file that says so.
+pub fn asset() -> Interface {
+  let none: Vec<(str, stellar.xdr.ScSpecTypeDef)> = []
+  let functions: Vec<stellar.xdr.ScSpecFunctionV0> = [
+    function("allowance", [("from", .Address), ("spender", .Address)], .Some(.I128)),
+    function("approve", [("from", .Address), ("spender", .Address), ("amount", .I128), ("live_until_ledger", .U32)], .None),
+    function("balance", [("id", .Address)], .Some(.I128)),
+    function("transfer", [("from", .Address), ("to", .MuxedAddress), ("amount", .I128)], .None),
+    function("transfer_from", [("spender", .Address), ("from", .Address), ("to", .Address), ("amount", .I128)], .None),
+    function("burn", [("from", .Address), ("amount", .I128)], .None),
+    function("burn_from", [("spender", .Address), ("from", .Address), ("amount", .I128)], .None),
+    function("decimals", none, .Some(.U32)),
+    function("name", none, .Some(.String)),
+    function("symbol", none, .Some(.String)),
+    function("admin", none, .Some(.Address)),
+    function("set_admin", [("new_admin", .Address)], .None),
+    function("mint", [("to", .Address), ("amount", .I128)], .None),
+    function("clawback", [("from", .Address), ("amount", .I128)], .None),
+    function("authorized", [("id", .Address)], .Some(.Bool)),
+    function("set_authorized", [("id", .Address), ("authorize", .Bool)], .None),
+    function("trust", [("addr", .Address)], .None),
+  ]
+  let reasons: Vec<(u32, str, str)> = [
+    (2, "NotSupported", "The asset cannot do that, such as minting lumens, or freezing when the issuer has not said beforehand that this can happen."),
+    (3, "AlreadyMade", "The asset has its contract already."),
+    (5, "Authentication", "The signatures for an account are not enough."),
+    (6, "NoAccount", "There is no such account."),
+    (8, "NegativeAmount", "An amount below zero."),
+    (9, "Allowance", "More than was allowed, or an allowance whose end has passed or is too far away."),
+    (10, "Balance", "More than there is, or more than there can be."),
+    (11, "Frozen", "The one who has it cannot use it."),
+    (12, "Overflow", "More than a number of the ledger can hold."),
+    (13, "NoTrustline", "The account does not hold the asset yet: `trust` lets it."),
+    (14, "Reserve", "The account has not enough lumens to hold one more thing."),
+    (15, "TooMany", "The account holds as many things as it can."),
+  ]
+  let cases = [stellar.xdr.ScSpecUdtErrorEnumCaseV0 { doc: std.bytes.of_str(r.2), name: std.bytes.of_str(r.1), value: r.0 } for r in reasons]
+  let errors: stellar.xdr.ScSpecEntry = .UdtErrorEnumV0(stellar.xdr.ScSpecUdtErrorEnumV0 { doc: [], lib: [], name: std.bytes.of_str("AssetError"), cases })
+  let exports = [std.text.from_utf8_lossy(f.name) for f in functions]
+  Interface { protocol: 0, functions, types: [errors], events: [], notes: [], exports }
+}
+
+fn function(name: str, takes: [(str, stellar.xdr.ScSpecTypeDef)], gives: Option<stellar.xdr.ScSpecTypeDef>) -> stellar.xdr.ScSpecFunctionV0 {
+  stellar.xdr.ScSpecFunctionV0 {
+    doc: [],
+    name: std.bytes.of_str(name),
+    inputs: [stellar.xdr.ScSpecFunctionInputV0 { doc: [], name: std.bytes.of_str(t.0), type_: t.1.clone() } for t in takes],
+    outputs: if gives is .Some(type) { [type.clone()] } else { [] },
+  }
+}

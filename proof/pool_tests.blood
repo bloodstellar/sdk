@@ -1,0 +1,61 @@
+namespace proof
+
+// numbers that look random, and are the same each time
+fn next(mut state: u64) -> u64 {
+  state ^= state << 13
+  state ^= state >> 7
+  state ^= state << 17
+  state
+}
+
+// an amount of any size up to what is left without an overflow
+fn amount(mut state: u64) -> str {
+  let digits = next(mut state) % 36 + 1
+  let out = "${next(mut state) % 9 + 1}"
+  while out.len() < digits { out.push("${next(mut state) % 10}") }
+  out
+}
+
+fn market(pool: [u8], token: [u8]) -> stellar.testing.Stage needs { stellar.testing.Ground } fails { stellar.testing.Problem } {
+  let t = stellar.testing.start()?
+  for fruit in ["pear", "plum"] {
+    t.deploy_file(fruit, token, "[\"@minter\", 0, \"$fruit\", \"$fruit\"]")?
+    for who in ["anna", "ben"] { let _ = t.call(fruit, "mint", "[\"@$who\", \"9000000000000000000000000000000000000\"]")? }
+  }
+  t.deploy_file("pool", pool, r#"["@pear", "@plum"]"#)?
+  t
+}
+
+// what a call does, as text
+fn does(mut t: stellar.testing.Stage, function: str, args: str) -> str needs { stellar.testing.Ground } fails { stellar.testing.Problem } {
+  let answer = match t.attempt("pool", function, args)? {
+    .Ok(value) => value,
+    .Err(why) => why,
+  }
+  "$function $args: $answer ${std.text.join(t.events, " ")}"
+}
+
+test "a pool in Blood does what its twin in Rust does" {
+  provide { stellar.testing.Local } {
+    let pools = [stellar.build.build("pool", FOLDER)?, std.sys.Fs.read("proof/testdata/official/pool.wasm")?]
+    let tokens = [stellar.build.build("token", FOLDER)?, std.sys.Fs.read("proof/testdata/official/token.wasm")?]
+    // each pool with the token in the other language too
+    let markets = [market(pools[0], tokens[0])?, market(pools[1], tokens[1])?, market(pools[0], tokens[1])?, market(pools[1], tokens[0])?]
+    let state: u64 = 88_172_645_463_325_252
+    for step in 0..STEPS {
+      let who = if next(mut state) % 2 == 0 { "anna" } else { "ben" }
+      let least = if next(mut state) % 4 == 0 { amount(mut state) } else { "0" }
+      let (function, args) = match if step < 2 { 0 } else { next(mut state) % 8 } {
+        0 | 1 => ("deposit", "[\"@$who\", \"${amount(mut state)}\", \"${amount(mut state)}\", \"$least\"]"),
+        2 | 3 => ("withdraw", "[\"@$who\", \"${amount(mut state)}\", \"$least\", 0]"),
+        4 => ("state", "[]"),
+        side => ("swap", "[\"@$who\", \"${if side % 2 == 0 { "First" } else { "Second" }}\", \"${amount(mut state)}\", \"$least\"]"),
+      }
+      let first = does(mut markets[0], function, args)?
+      for i in 1..4 { assert does(mut markets[i], function, args)? == first }
+    }
+    assert does(mut markets[0], "tokens", "[]")? == r#"tokens []: ["@pear","@plum"] "#
+  }
+}
+
+const STEPS: u64 = 60

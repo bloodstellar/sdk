@@ -1,0 +1,252 @@
+namespace stellar.sdk
+
+/// All that a contract can ask for. A contract names in `needs` which of these it
+/// really uses, and has no way to the others.
+pub bundle OnChain = { Env, Ledger, Storage, Auth, Events, Calls, Crypto, Deploy, Random }
+
+/// The ledger that is being made, and who the contract is.
+pub service Ledger {
+  /// The number of the ledger.
+  fn sequence() -> u32
+
+  /// When it closes, in seconds since the start of 1970.
+  fn timestamp() -> u64
+
+  /// The version of the protocol.
+  fn version() -> u32
+
+  /// Which network this is: the hash of its name.
+  fn network() -> Bytes32
+
+  /// The last ledger to which the life of an entry can be extended now.
+  fn last_live() -> u32
+
+  /// The address of the contract itself.
+  fn contract() -> Address
+}
+
+pub layer Ledger.Live: Ledger needs { Host, Env } {
+  fn sequence() -> u32 { Val { bits: Host.get_ledger_sequence() }.high() }
+  fn timestamp() -> u64 { Val { bits: Host.get_ledger_timestamp() }.read<u64>() }
+  fn version() -> u32 { Val { bits: Host.get_ledger_version() }.high() }
+  fn network() -> Bytes32 { Bytes32 { val: Val { bits: Host.get_ledger_network_id() } } }
+  fn last_live() -> u32 { Val { bits: Host.get_max_live_until_ledger() }.high() }
+  fn contract() -> Address { Address { val: Val { bits: Host.get_current_contract_address() } } }
+}
+
+/// How long an entry stays, and what it costs.
+@derive(Copy)
+pub enum Durability { Temporary, Persistent, Instance }
+
+fn Durability.code(d: Durability) -> u64 { match d { .Temporary => 0, .Persistent => 1, .Instance => 2 } }
+
+/// The entries that a contract keeps. `Item` and `Table` are the comfortable way to
+/// them.
+pub service Storage {
+  fn has(key: Val, durability: Durability) -> bool
+  fn get(key: Val, durability: Durability) -> Val
+  fn put(key: Val, value: Val, durability: Durability)
+  fn remove(key: Val, durability: Durability)
+
+  /// If the entry has `low` ledgers left or fewer, gives it `to` ledgers.
+  fn extend(key: Val, durability: Durability, low: u32, to: u32)
+
+  /// The same for the contract itself: its code, and what it keeps with itself.
+  fn extend_contract(low: u32, to: u32)
+
+  /// Gives the entry `to` ledgers if that is at least `least` more than it has, but never
+  /// more than `most` at once. Since version 26.
+  fn extend_within(key: Val, durability: Durability, to: u32, least: u32, most: u32)
+}
+
+pub layer Storage.Live: Storage needs { Host } {
+  fn has(key: Val, durability: Durability) -> bool { Host.has_contract_data(key.bits, durability.code()) == TRUE }
+  fn get(key: Val, durability: Durability) -> Val { Val { bits: Host.get_contract_data(key.bits, durability.code()) } }
+  fn put(key: Val, value: Val, durability: Durability) { let _ = Host.put_contract_data(key.bits, value.bits, durability.code()) }
+  fn remove(key: Val, durability: Durability) { let _ = Host.del_contract_data(key.bits, durability.code()) }
+  fn extend(key: Val, durability: Durability, low: u32, to: u32) {
+    let _ = Host.extend_contract_data_ttl(key.bits, durability.code(), small_u32(low), small_u32(to))
+  }
+  fn extend_contract(low: u32, to: u32) {
+    let _ = Host.extend_current_contract_instance_and_code_ttl(small_u32(low), small_u32(to))
+  }
+  fn extend_within(key: Val, durability: Durability, to: u32, least: u32, most: u32) {
+    let _ = Host.extend_contract_data_ttl_v2(key.bits, durability.code(), small_u32(to), small_u32(least), small_u32(most))
+  }
+}
+
+/// Whether those whom a call concerns have agreed to it.
+pub service Auth {
+  /// Stops the contract unless `who` has agreed to this call with all its arguments.
+  fn require(who: Address)
+
+  /// Stops the contract unless `who` has agreed to this call with `args`.
+  fn require_for(who: Address, args: Val)
+
+  /// Lets the next contract that is called do these things in the name of this one. What it
+  /// is asked for directly needs no such leave.
+  fn allow(entries: Vec<InvokerContractAuthEntry>)
+
+  /// Who has signed along for an account that is a contract. Since version 27.
+  fn delegates() -> Vec<Address>
+
+  /// Leaves the check of an account that is a contract to `who`. Since version 27.
+  fn delegate(who: Address)
+}
+
+pub layer Auth.Live: Auth needs { Host } {
+  fn require(who: Address) { let _ = Host.require_auth(who.val.bits) }
+  fn require_for(who: Address, args: Val) { let _ = Host.require_auth_for_args(who.val.bits, args.bits) }
+  fn allow(entries: Vec<InvokerContractAuthEntry>) { let _ = Host.authorize_as_curr_contract(entries.val.bits) }
+  fn delegates() -> Vec<Address> { Vec { val: Val { bits: Host.get_delegated_signers_for_current_auth_check() } } }
+  fn delegate(who: Address) { let _ = Host.delegate_account_auth(who.val.bits) }
+}
+
+/// Stops the contract unless `who` has agreed to this call.
+pub fn Address.require_auth(who: Address) needs { Auth } { Auth.require(who) }
+
+/// What a contract tells the world. `@derive(stellar.sdk.Event)` writes a `publish` for
+/// a struct.
+pub service Events { fn publish(topics: Val, data: Val) }
+
+pub layer Events.Live: Events needs { Host } {
+  fn publish(topics: Val, data: Val) { let _ = Host.contract_event(topics.bits, data.bits) }
+}
+
+/// Calling other contracts. `X.At(address)`, which `@derive(stellar.sdk.Contract)` writes,
+/// is the comfortable way.
+pub service Calls {
+  /// What the function gives back. Its failure stops this contract as well.
+  fn call(contract: Address, function: Symbol, args: Val) -> Val
+
+  /// What the function gives back, or the error with which it failed: `outcome` tells which.
+  fn try_call(contract: Address, function: Symbol, args: Val) -> Val
+}
+
+pub layer Calls.Live: Calls needs { Host } {
+  fn call(contract: Address, function: Symbol, args: Val) -> Val {
+    Val { bits: Host.call(contract.val.bits, function.val.bits, args.bits) }
+  }
+  fn try_call(contract: Address, function: Symbol, args: Val) -> Val {
+    Val { bits: Host.try_call(contract.val.bits, function.val.bits, args.bits) }
+  }
+}
+
+/// What of a contract gets a longer life.
+@derive(Copy)
+pub enum Extent { All, Contract, Code }
+
+fn Extent.code(e: Extent) -> u64 { match e { .All => 0, .Contract => 1, .Code => 2 } }
+
+/// Making contracts, and changing the code of this one.
+pub service Deploy {
+  /// Puts code on the ledger. Its hash is what the functions below want.
+  fn upload(code: Bytes) -> Bytes32
+
+  /// Makes a contract. `args`, a list, is for its constructor. `deployer` has to agree.
+  fn create(deployer: Address, code: Bytes32, salt: Bytes32, args: Val) -> Address
+
+  /// Makes a contract that runs what `owner` offers as `SharedCode`, now and whenever that
+  /// changes. Since version 28.
+  fn create_following(deployer: Address, owner: Address, code: SharedCode, salt: Bytes32, args: Val) -> Address
+
+  /// Makes the contract of an asset, which is given as XDR.
+  fn create_asset(asset: Bytes) -> Address
+
+  /// The address that a contract would get.
+  fn address(deployer: Address, salt: Bytes32) -> Address
+
+  /// The address of the contract of an asset, whether it exists or not.
+  fn asset_address(asset: Bytes) -> Address
+
+  /// Gives this contract new code, from the end of the call on.
+  fn upgrade(code: Bytes32)
+
+  /// Lets this contract run what `owner` offers as `SharedCode`, from the end of the call on
+  /// and whenever that changes. Since version 28.
+  fn follow(owner: Address, code: SharedCode)
+
+  /// The key of an offer. `SharedCode.new` makes it.
+  fn code_key(name: stellar.sdk.String) -> Val
+
+  /// If contract and code have `low` ledgers left or fewer, gives them `to` ledgers.
+  fn extend(contract: Address, extent: Extent, low: u32, to: u32)
+
+  /// Gives them `to` ledgers if that is at least `least` more than they have, but never more
+  /// than `most` at once. Since version 26.
+  fn extend_within(contract: Address, extent: Extent, to: u32, least: u32, most: u32)
+
+  /// What runs at an address. Nothing if there is no such thing. Since version 23.
+  fn executable(who: Address) -> Val
+}
+
+pub layer Deploy.Live: Deploy needs { Host } {
+  fn upload(code: Bytes) -> Bytes32 { Bytes32 { val: Val { bits: Host.upload_wasm(code.val.bits) } } }
+  fn create(deployer: Address, code: Bytes32, salt: Bytes32, args: Val) -> Address {
+    let made = Host.create_contract_with_constructor(deployer.val.bits, code.val.bits, salt.val.bits, args.bits)
+    Address { val: Val { bits: made } }
+  }
+  fn create_following(deployer: Address, owner: Address, code: SharedCode, salt: Bytes32, args: Val) -> Address {
+    let made = Host.create_external_ref_contract(deployer.val.bits, owner.val.bits, code.key.bits, salt.val.bits, args.bits)
+    Address { val: Val { bits: made } }
+  }
+  fn create_asset(asset: Bytes) -> Address { Address { val: Val { bits: Host.create_asset_contract(asset.val.bits) } } }
+  fn address(deployer: Address, salt: Bytes32) -> Address {
+    Address { val: Val { bits: Host.get_contract_id(deployer.val.bits, salt.val.bits) } }
+  }
+  fn asset_address(asset: Bytes) -> Address { Address { val: Val { bits: Host.get_asset_contract_id(asset.val.bits) } } }
+  fn upgrade(code: Bytes32) { let _ = Host.update_current_contract_wasm(code.val.bits) }
+  fn follow(owner: Address, code: SharedCode) { let _ = Host.update_current_contract_executable_ref(owner.val.bits, code.key.bits) }
+  fn code_key(name: stellar.sdk.String) -> Val { Val { bits: Host.create_executable_tag(name.val.bits) } }
+  fn extend(contract: Address, extent: Extent, low: u32, to: u32) {
+    let who = contract.val.bits
+    let _ = match extent {
+      .All => Host.extend_contract_instance_and_code_ttl(who, small_u32(low), small_u32(to)),
+      .Contract => Host.extend_contract_instance_ttl(who, small_u32(low), small_u32(to)),
+      .Code => Host.extend_contract_code_ttl(who, small_u32(low), small_u32(to)),
+    }
+  }
+  fn extend_within(contract: Address, extent: Extent, to: u32, least: u32, most: u32) {
+    let _ = Host.extend_contract_instance_and_code_ttl_v2(contract.val.bits, extent.code(), small_u32(to), small_u32(least), small_u32(most))
+  }
+  fn executable(who: Address) -> Val { Val { bits: Host.get_address_executable(who.val.bits) } }
+}
+
+/// Chance, which those who make ledgers can foresee: not for lotteries with a prize
+/// worth cheating for.
+pub service Random {
+  fn seed(bytes: Bytes32)
+  fn bytes(len: u32) -> Bytes
+
+  /// A number from `low` to `high`, both included.
+  fn between(low: u64, high: u64) -> u64
+
+  /// The same list in another order.
+  fn shuffle(items: Val) -> Val
+}
+
+pub layer Random.Live: Random needs { Host } {
+  fn seed(bytes: Bytes32) { let _ = Host.prng_reseed(bytes.val.bits) }
+  fn bytes(len: u32) -> Bytes { Bytes { val: Val { bits: Host.prng_bytes_new(small_u32(len)) } } }
+  fn between(low: u64, high: u64) -> u64 { Host.prng_u64_in_inclusive_range(low, high) }
+  fn shuffle(items: Val) -> Val { Val { bits: Host.prng_vec_shuffle(items.bits) } }
+}
+
+/// Puts the items in another order.
+pub fn Vec.shuffle<T>(mut v: Vec<T>) needs { Random } { v.val = Random.shuffle(v.val) }
+
+/// Writes into the diagnostics of a call, which only those who try it out can see.
+pub fn log(text: str) needs { Env } {
+  let none: [u64; 0] = []
+  let _ = Env.log_from_linear_memory(text, none)
+}
+
+/// The same with a value behind the text, which takes less room than to write it in words.
+pub fn log_value<T: Value>(text: str, x: T) needs { Env } {
+  let words = [val(x).bits]
+  let _ = Env.log_from_linear_memory(text, words)
+}
+
+pub bundle OnChain.Live = {
+  Env.Live, Ledger.Live, Storage.Live, Auth.Live, Events.Live, Calls.Live, Crypto.Live, Deploy.Live, Random.Live
+}

@@ -1,0 +1,168 @@
+namespace bench.sdk
+
+struct Problem { text: str }
+
+/// What is done with a contract, and with others that it needs.
+struct Plan {
+  // the others, which are always tokens in Blood: their names and arguments
+  tokens: Vec<(str, str)>
+  start: str
+  // a contract, its function, and the arguments
+  calls: Vec<(str, str, str)>
+}
+
+/// Compares contracts in Blood with their twins in Rust: how large they are, and what it costs
+/// to put them on the ledger and to call them, with the prices of the public network.
+pub fn main() needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+  let args = std.os.args()
+  if args.len() != 2 {
+    std.sys.Stdio.eprintln("usage: bench-sdk OURS THEIRS   two directories with files of the same contracts")
+    std.sys.Process.exit(2)
+  }
+  try {
+    provide { stellar.testing.Local } { compare(args[0], args[1])? }
+  } catch {
+    e => {
+      std.sys.Stdio.eprintln(e.text)
+      std.sys.Process.exit(1)
+    },
+  }
+}
+
+fn compare(ours: str, theirs: str) needs { std.sys.Fs, std.sys.Stdio, stellar.testing.Ground } fails { Problem } {
+  let token = read(std.path.join(ours, "token.wasm"))?
+  say("                          Blood        Rust   difference   fee in Blood   fee in Rust")
+  for name in ["counter", "token", "pool", "account", "exercise"] {
+    let files = [read(std.path.join(ours, "$name.wasm"))?, read(std.path.join(theirs, "$name.wasm"))?]
+    say(line("$name, bytes", files[0].len(), files[1].len()))
+    let runs = if name == "account" { [share(files[0], token)?, share(files[1], token)?] } else { [run(name, files[0], token)?, run(name, files[1], token)?] }
+    for i in 0..runs[0].len() {
+      let (what, first) = runs[0][i]
+      let (_, second) = runs[1][i]
+      let fees = "${right("${first.fee}", 15)}${right("${second.fee}", 14)}"
+      say("${line("  $what", first.instructions.to_u64(), second.instructions.to_u64())}$fees")
+    }
+  }
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+  std.sys.Fs.read(path) catch { why => fail Problem { text: "cannot read $path: $why" } }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+fn right(text: str, width: u64) -> str {
+  let out = ""
+  for _ in text.len()..std.num.max(width, text.len()) { out.push(" ") }
+  out.push(text)
+  out
+}
+
+fn line(what: str, ours: u64, theirs: u64) -> str {
+  let out = what.clone()
+  while out.len() < 20 { out.push(" ") }
+  let thousandths = (ours.to_i64() - theirs.to_i64()) * 1000 / theirs.to_i64()
+  let size = thousandths.unsigned_abs()
+  let sign = if thousandths < 0 { "-" } else { "+" }
+  "$out${right("$ours", 11)}${right("$theirs", 12)}${right("$sign${size / 10}.${size % 10}%", 13)}"
+}
+
+fn plan_of(name: str) -> Plan {
+  match name {
+    "counter" => Plan { tokens: [], start: "[]", calls: [("counter", "increment", "[]"), ("counter", "count", "[]")] },
+    "token" => Plan {
+      tokens: [],
+      start: r#"["@minter", 7, "A small coin", "SMALL"]"#,
+      calls: [
+        ("token", "mint", r#"["@anna", "1000"]"#),
+        ("token", "balance", r#"["@anna"]"#),
+        ("token", "transfer", r#"["@anna", "@ben", "300"]"#),
+        ("token", "approve", r#"["@anna", "@ben", "100", 100]"#),
+        ("token", "transfer_from", r#"["@ben", "@anna", "@minter", "60"]"#),
+        ("token", "burn", r#"["@ben", "20"]"#),
+        ("token", "name", "[]"),
+      ],
+    },
+    "pool" => Plan {
+      tokens: [("pear", r#"["@minter", 7, "Pear", "PEAR"]"#), ("plum", r#"["@minter", 7, "Plum", "PLUM"]"#)],
+      start: r#"["@pear", "@plum"]"#,
+      calls: [
+        ("pear", "mint", r#"["@anna", 100000]"#),
+        ("plum", "mint", r#"["@anna", 100000]"#),
+        ("pool", "deposit", r#"["@anna", 1000, 4000, 0]"#),
+        ("pool", "deposit", r#"["@anna", 1000, 4000, 0]"#),
+        ("pool", "swap", r#"["@anna", "First", 100, 0]"#),
+        ("pool", "withdraw", r#"["@anna", 500, 0, 0]"#),
+        ("pool", "shares", r#"["@anna"]"#),
+      ],
+    },
+    _ => Plan {
+      tokens: [],
+      start: r#"["@anna", 5]"#,
+      calls: [
+        ("exercise", "nothing", "[]"),
+        ("exercise", "many", "[1,2,3,4,5,6,7,8,9,1]"),
+        ("exercise", "everything", "[$EVERYTHING]"),
+        ("exercise", "shape", r#"[{"Rectangle":[2,3]}]"#),
+        ("exercise", "count_signed", r#"[2, "-18446744073709551617", "300"]"#),
+        ("exercise", "count_signed", r#"[3, "-170141183460469231731687303715884105728", "18446744073709551617"]"#),
+        ("exercise", "keep", r#"["Persistent", "thing", 5]"#),
+        ("exercise", "tell", r#"["@anna", "@ben", "-5", "bread"]"#),
+        ("exercise", "hashes", r#"["00ff"]"#),
+        ("exercise", "lists", "[[1,5,3],4]"),
+      ],
+    },
+  }
+}
+
+const EVERYTHING: str = """
+  {"flag":true,"small":4294967295,"small_signed":-2147483648,"wide":18446744073709551615,"wide_signed":-9223372036854775808,
+  "moment":1750000000,"span":72057594037927936,"large":"340282366920938463463374607431768211455","amount":"-170141183460469231731687303715884105728",
+  "huge":"115792089237316195423570985008687907853269984665640564039457584007913129639935","huge_signed":"-5","data":"00ff10",
+  "hash":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","text":"hello there","name":"a_name_with_more_than_nine",
+  "who":"@anna","target":"@ben","maybe":null,"list":[1,2,3],"table":{"b":"2","a":"-1"},"pair":[7,"seven"]}
+  """
+
+fn run(name: str, wasm: [u8], token: [u8]) -> Vec<(str, stellar.testing.Cost)> needs { stellar.testing.Ground } fails { Problem } {
+  let plan = plan_of(name)
+  let out: Vec<(str, stellar.testing.Cost)> = []
+  try {
+    let t = stellar.testing.start()?
+    for (other, args) in plan.tokens { t.deploy_file(other, token, args)? }
+    t.deploy_file(name, wasm, plan.start)?
+    out.push(("upload", t.cost))
+    for (contract, function, args) in plan.calls {
+      let _ = t.call(contract, function, args)?
+      if contract == name { out.push((function.clone(), t.cost)) }
+    }
+  } catch { why => fail Problem { text: why.text } }
+  out
+}
+
+// What it takes an account of two people to agree to something. The token that it pays with is
+// the same for both.
+fn share(wasm: [u8], token: [u8]) -> Vec<(str, stellar.testing.Cost)> needs { stellar.testing.Ground } fails { Problem } {
+  let names: Vec<str> = ["anna", "ben"]
+  names.sort_by { a, b => stellar.testing.key(a).cmp(stellar.testing.key(b)) }
+  let keys = std.text.join(["\"@$name.key\"" for name in names], ",")
+  let owners = "[{\"keys\":[$keys],\"needed\":2}]"
+  let out: Vec<(str, stellar.testing.Cost)> = []
+  try {
+    let t = stellar.testing.start()?
+    t.deploy_file("coin", token, r#"["@minter", 0, "Coin", "COIN"]"#)?
+    t.deploy_file("account", wasm, owners)?
+    out.push(("upload", t.cost))
+    let _ = t.call("coin", "mint", r#"["@account", 1000]"#)?
+    for (what, contract, function, args) in [("pay", "coin", "transfer", r#"["@account", "@anna", 1]"#), ("change", "account", "change", owners)] {
+      let answer = t.attempt_as(contract, function, args) { _, hash =>
+        "[${std.text.join(["{\"key\":\"@$name.key\",\"signature\":\"${stellar.testing.sign(name, hash)}\"}" for name in names], ",")}]"
+      }?
+      if answer is .Err(why) { fail Problem { text: why } }
+      out.push((what.clone(), t.cost))
+    }
+  } catch {
+    stellar.testing.Problem { text } => fail Problem { text },
+    Problem { text } => fail Problem { text },
+  }
+  out
+}

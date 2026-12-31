@@ -1,0 +1,109 @@
+// What the code calls that the derives write.
+namespace stellar.sdk
+
+/// `x` as one word of a list or map.
+pub fn word<T: Value>(x: T, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> u64 { x.to_val(ask, fill).bits }
+
+/// The value in word `i`.
+pub fn unword<T: Value>(words: [u64], i: u64, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> T { Value.from_val<T>(Val { bits: words[i] }, ask, fill) }
+
+/// A map with `words` as values, whose keys are `names`.
+pub fn record(mut words: [u64], names: [u8], fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+  Val { bits: fill(.NewMap, names, mut words) }
+}
+
+/// Fills `words` with the values under the keys `names`. Where there is no such key, the
+/// value is the empty one.
+pub fn unrecord(v: Val, mut words: [u64], names: [u8], fill: (Fill, [u8], mut [u64]) -> u64) {
+  v.expect(LARGE_MAP)
+  words[0] = v.bits
+  let _ = fill(.Map, names, mut words)
+}
+
+/// A name of more than nine characters.
+pub fn long_name(name: str, fill: (Fill, [u8], mut [u64]) -> u64) -> u64 {
+  let none: [u64; 0] = []
+  fill(.NewSymbol, name, mut none)
+}
+
+/// Which of the `count` names is the first item of a list.
+pub fn case_of(v: Val, count: u64, names: [u8], ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> u64 {
+  v.expect(LARGE_VEC)
+  let words = [ask(.First, v.bits, 0), count]
+  fill(.Index, names, mut words)
+}
+
+pub fn is_list(v: Val) -> bool { v.kind() == LARGE_VEC }
+
+pub fn is_map(v: Val) -> bool { v.kind() == LARGE_MAP }
+
+pub fn is_number(v: Val) -> bool { v.kind() == SMALL_U32 }
+
+/// The number that `v` is.
+pub fn code_of(v: Val) -> u32 {
+  v.expect(SMALL_U32)
+  v.high()
+}
+
+/// A number as a value.
+pub fn code_val(code: u32) -> Val { Val { bits: small_u32(code) } }
+
+/// Stops the contract: there is no such case.
+pub fn no_case() { wrong_type() }
+
+pub fn describe<T: Value>(mut s: Spec) { Value.describe<T>(mut s) }
+
+pub fn describe_failure<E: Failure>(mut s: Spec) { Failure.describe<E>(mut s) }
+
+/// `x` as one word, for those who can ask the host themselves.
+pub fn word_of<T: Value>(x: T) -> u64 needs { Env } { val(x).bits }
+
+pub fn word_of_name(name: str) -> u64 needs { Env } { Symbol.new(name).val.bits }
+
+/// What a call gives back to the host.
+pub fn result<T: Value>(x: T) -> u64 needs { Env } { val(x).bits }
+
+pub fn failed<E: Failure>(e: E) -> u64 { failure_bits(e.code()) }
+
+fn failure_bits(code: u32) -> u64 { (code.to_u64() << 32) | FAILED }
+
+/// Asked for something that the contract does not have.
+pub fn no_function(spec: [u8]) -> u64 needs { Env } {
+  Env.describe(spec)
+  VOID
+}
+
+/// Calls a function whose failure stops this contract too.
+pub fn call<T: Value>(contract: Address, name: u64, args: [u64]) -> T needs { Env, Calls } {
+  Calls.call(contract, Symbol { val: Val { bits: name } }, Val { bits: Env.vec_new_from_linear_memory(args) }).read<T>()
+}
+
+/// Calls a function whose failure does not stop this contract.
+pub fn try_call(contract: Address, name: u64, args: [u64]) -> Val needs { Env, Calls } {
+  Calls.try_call(contract, Symbol { val: Val { bits: name } }, Val { bits: Env.vec_new_from_linear_memory(args) })
+}
+
+pub fn has_failed(v: Val) -> bool { v.kind() == FAILED }
+
+/// The error that `v` is. One of the host itself is none that the contract named, and
+/// stops this contract too.
+pub fn failure_of<E: Failure>(v: Val) -> E {
+  if v.bits & 0xffff_ffff != FAILED { wrong_type() }
+  Failure.from_code<E>(v.high())
+}
+
+pub fn read<T: Value>(v: Val) -> T needs { Env } { v.read<T>() }
+
+pub fn publish(spec: [u8], topics: [u64], data: u64) needs { Env, Events } {
+  Env.describe(spec)
+  Events.publish(Val { bits: Env.vec_new_from_linear_memory(topics) }, Val { bits: data })
+}
+
+/// The data of an event as a map, without the fields that are empty.
+pub fn event_map(words: [u64], names: [u8]) -> u64 needs { Env } { Env.sparse_map_new_from_linear_memory(words, names) }
+
+/// The data of an event as a list.
+pub fn event_list(words: [u64]) -> u64 needs { Env } { Env.vec_new_from_linear_memory(words) }
+
+/// The data of an event without any.
+pub fn event_empty() -> u64 { VOID }

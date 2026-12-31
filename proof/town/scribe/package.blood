@@ -1,0 +1,6 @@
+Package {
+  name: "scribe"
+  ffi: Ffi { symbols: ["contract"] }
+  deps: [Dep { name: "stellar.sdk", allow_ffi: true }]
+  caps: []
+}

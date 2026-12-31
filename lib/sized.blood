@@ -1,0 +1,170 @@
+namespace stellar.sdk
+
+// The usual lengths have a type here. For others, `@stellar.sdk.Value(bytes: 20)` on a struct
+// makes one.
+
+/// Whether `v` is `len` bytes.
+pub fn has_len(v: Val, len: u64, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_BYTES && ask(.BytesLen, v.bits, 0) == len }
+
+/// What `v` is, which must be `len` bytes.
+pub fn sized(v: Val, len: u64, ask: (Ask, u64, u64) -> u64) -> Bytes {
+  v.expect(LARGE_BYTES)
+  if ask(.BytesLen, v.bits, 0) != len { wrong_type() }
+  Bytes { val: v }
+}
+
+pub fn bytes_val(b: Bytes) -> Val { b.val }
+
+/// A hash, a key or the number of a contract.
+@derive(Copy)
+pub struct Bytes32 { priv val: Val }
+
+impl Value for Bytes32 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes32 { val: sized(v, 32, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 32, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(32) }
+}
+
+pub fn Bytes32.new(data: [u8; 32]) -> Bytes32 needs { Env } { Bytes32 { val: Bytes.new(data).val } }
+
+pub fn Bytes32.bytes(b: Bytes32) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes32.to_array(b: Bytes32) -> [u8; 32] needs { Env } {
+  let out: [u8; 32] = [0; 32]
+  b.bytes().read(0, mut out)
+  out
+}
+
+/// A number of the curve BLS12-381.
+@derive(Copy)
+pub struct Bytes48 { priv val: Val }
+
+impl Value for Bytes48 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes48 { val: sized(v, 48, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 48, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(48) }
+}
+
+pub fn Bytes48.new(data: [u8; 48]) -> Bytes48 needs { Env } { Bytes48 { val: Bytes.new(data).val } }
+
+pub fn Bytes48.bytes(b: Bytes48) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes48.to_array(b: Bytes48) -> [u8; 48] needs { Env } {
+  let out: [u8; 48] = [0; 48]
+  b.bytes().read(0, mut out)
+  out
+}
+
+/// A signature, or a point of the curve BN254.
+@derive(Copy)
+pub struct Bytes64 { priv val: Val }
+
+impl Value for Bytes64 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes64 { val: sized(v, 64, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 64, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(64) }
+}
+
+pub fn Bytes64.new(data: [u8; 64]) -> Bytes64 needs { Env } { Bytes64 { val: Bytes.new(data).val } }
+
+pub fn Bytes64.bytes(b: Bytes64) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes64.to_array(b: Bytes64) -> [u8; 64] needs { Env } {
+  let out: [u8; 64] = [0; 64]
+  b.bytes().read(0, mut out)
+  out
+}
+
+/// A public key of the curves secp256k1 and secp256r1.
+@derive(Copy)
+pub struct Bytes65 { priv val: Val }
+
+impl Value for Bytes65 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes65 { val: sized(v, 65, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 65, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(65) }
+}
+
+pub fn Bytes65.new(data: [u8; 65]) -> Bytes65 needs { Env } { Bytes65 { val: Bytes.new(data).val } }
+
+pub fn Bytes65.bytes(b: Bytes65) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes65.to_array(b: Bytes65) -> [u8; 65] needs { Env } {
+  let out: [u8; 65] = [0; 65]
+  b.bytes().read(0, mut out)
+  out
+}
+
+/// A point of the first group of BLS12-381.
+@derive(Copy)
+pub struct Bytes96 { priv val: Val }
+
+impl Value for Bytes96 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes96 { val: sized(v, 96, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 96, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(96) }
+}
+
+pub fn Bytes96.new(data: [u8; 96]) -> Bytes96 needs { Env } { Bytes96 { val: Bytes.new(data).val } }
+
+pub fn Bytes96.bytes(b: Bytes96) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes96.to_array(b: Bytes96) -> [u8; 96] needs { Env } {
+  let out: [u8; 96] = [0; 96]
+  b.bytes().read(0, mut out)
+  out
+}
+
+/// A point of the second group of BN254.
+@derive(Copy)
+pub struct Bytes128 { priv val: Val }
+
+impl Value for Bytes128 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes128 { val: sized(v, 128, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 128, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(128) }
+}
+
+pub fn Bytes128.new(data: [u8; 128]) -> Bytes128 needs { Env } { Bytes128 { val: Bytes.new(data).val } }
+
+pub fn Bytes128.bytes(b: Bytes128) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes128.to_array(b: Bytes128) -> [u8; 128] needs { Env } {
+  let out: [u8; 128] = [0; 128]
+  b.bytes().read(0, mut out)
+  out
+}
+
+/// A point of the second group of BLS12-381.
+@derive(Copy)
+pub struct Bytes192 { priv val: Val }
+
+impl Value for Bytes192 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x.val }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { Bytes192 { val: sized(v, 192, ask).val } }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { has_len(v, 192, ask) }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) { s.sized(192) }
+}
+
+pub fn Bytes192.new(data: [u8; 192]) -> Bytes192 needs { Env } { Bytes192 { val: Bytes.new(data).val } }
+
+pub fn Bytes192.bytes(b: Bytes192) -> Bytes { Bytes { val: b.val } }
+
+pub fn Bytes192.to_array(b: Bytes192) -> [u8; 192] needs { Env } {
+  let out: [u8; 192] = [0; 192]
+  b.bytes().read(0, mut out)
+  out
+}

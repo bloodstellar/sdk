@@ -1,0 +1,321 @@
+namespace stellar.sdk
+
+/// What the host can keep, and what contracts can hand to each other.
+///
+/// `@derive(stellar.sdk.Value)` writes it in the form that the official library has:
+///
+/// - a struct is a map with the names of its fields as keys,
+/// - an enum is a list: the name of the case, and what it holds,
+/// - an enum with `@stellar.sdk.Value(numbered: true)` is a number, which starts from 0
+///   or from what `@stellar.sdk.Value(code: 5)` on a case says,
+/// - a struct with `@stellar.sdk.Value(bytes: 20)`, whose only field is of type `Bytes`, is that
+///   many bytes. Whoever makes one sees to it that they are as many.
+///
+/// `val` and `Val.read` convert. `ask` and `fill` are how they lend these functions their
+/// access to the host.
+@deriver(derive_value, attrs: Value.Attrs, uses: [
+  Val, Spec, Entry, word, unword, record, unrecord, list, items, long_name, case_of, code_of, code_val, no_case, describe,
+  is_list, is_map, is_number, Bytes, has_len, sized, bytes_val, Spec.sized,
+  Spec.named, Spec.entry, Spec.number, Spec.field, Spec.case, Spec.numbered, Spec.close,
+])
+pub trait Value {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self
+
+  /// Whether `v` is one, as far as that can be seen without looking into a struct, a list or
+  /// a map.
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool
+
+  /// Whether the host keeps every value of this type for the contract. Others can be in the
+  /// number itself.
+  fn is_object() -> bool
+
+  fn describe(mut s: Spec)
+}
+
+@derive(Copy)
+pub struct Value.Attrs {
+  /// On an enum: it is a number.
+  pub numbered: bool = false,
+
+  /// On a case of such an enum: which number.
+  pub code: u32 = 0,
+
+  /// On a struct: how many bytes it is.
+  pub bytes: u32 = 0,
+}
+
+@budget(max_steps: 8000000)
+pub fn derive_value(s: std.meta.Schema) -> std.meta.DerivePlan {
+  try { value_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+fn value_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+  std.meta.check_target_non_generic(s, "stellar.sdk.Value")?
+  std.meta.check_target_non_linear(s)?
+  let info = std.meta.def_info(s, s.target)
+  let numbered = std.meta.attr_bool(std.meta.def_attrs(s, s.target), "numbered")?
+  let size = std.meta.attr_int(std.meta.def_attrs(s, s.target), "bytes", 0)?
+  let b = std.meta.builder(s)
+  let (to, from, fits, about) = match info.shape {
+    .Struct { fields, .. } => if size > 0 { sized_value(mut b, s, fields, size.to_u64())? } else { struct_value(mut b, s, info, fields)? },
+    .Enum { variants, .. } => if numbered { number_value(mut b, s, info, variants)? } else { case_value(mut b, s, info, variants)? },
+    _ => fail refuse("", "only a struct or an enum can be a value"),
+  }
+  std.meta.emit(b, [
+    std.meta.ImplFn { name: "to_val", overflow: .Default, body: to },
+    std.meta.ImplFn { name: "from_val", overflow: .Default, body: from },
+    std.meta.ImplFn { name: "fits", overflow: .Default, body: fits },
+    std.meta.ImplFn { name: "is_object", overflow: .Default, body: std.meta.bool_lit(mut b, !numbered) },
+    std.meta.ImplFn { name: "describe", overflow: .Default, body: about },
+  ])
+}
+
+fn sized_value(mut b: std.meta.Builder, s: std.meta.Schema, fields: std.Vec<std.meta.Field>, size: u64) -> (std.meta.Expr, std.meta.Expr, std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+  let bytes = std.meta.declared_use(s, "stellar.sdk.Bytes")?
+  let fits = fields.len() == 1 && std.meta.ty_node(s, fields[0].ty) is .Named { def, .. } && def.id == bytes.id
+  if !fits { fail refuse("", "a struct of $size bytes has one field, which is a `stellar.sdk.Bytes`") }
+  let bytes_val = std.meta.declared_use(s, "stellar.sdk.bytes_val")?
+  let sized = std.meta.declared_use(s, "stellar.sdk.sized")?
+  let has_len = std.meta.declared_use(s, "stellar.sdk.has_len")?
+  let about = std.meta.declared_use(s, "stellar.sdk.Spec.sized")?
+  let first = std.meta.param(mut b, 0)
+  let ask = std.meta.param(mut b, 1)
+  let held = std.meta.field_expr(mut b, first, fields[0].name)
+  let init = std.meta.FieldInit { name: fields[0].name.clone(), value: quote { $sized($first, $size, $ask) } }
+  let made = std.meta.push_expr(mut b, .StructInit { ty: s.target, type_args: [], fields: [init] })
+  (quote { $bytes_val($held) }, made, quote { $has_len($first, $size, $ask) }, quote { $about(mut $first, $size) })
+}
+
+fn struct_value(mut b: std.meta.Builder, s: std.meta.Schema, info: std.meta.DefInfo, fields: std.Vec<std.meta.Field>) -> (std.meta.Expr, std.meta.Expr, std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+  if fields.is_empty() { fail refuse("", "a struct without fields holds nothing: use `()`") }
+  for field in fields { check_name(field.name, FIELD_LIMIT)? }
+  let word = std.meta.declared_use(s, "stellar.sdk.word")?
+  let unword = std.meta.declared_use(s, "stellar.sdk.unword")?
+  let record = std.meta.declared_use(s, "stellar.sdk.record")?
+  let unrecord = std.meta.declared_use(s, "stellar.sdk.unrecord")?
+  let order = sorted(fields)
+  let names: std.Vec<str> = [fields[i].name.clone() for i in order]
+  let text = name_list(names)
+  let x = std.meta.param(mut b, 0)
+  let ask = std.meta.param(mut b, 1)
+  let fill = std.meta.param(mut b, 2)
+
+  let given: std.Vec<std.meta.Expr> = []
+  for i in order {
+    let value = std.meta.field_expr(mut b, x, fields[i].name)
+    let ty = fields[i].ty
+    given.push(quote { $word::<$(ty)>($value, $ask, $fill) })
+  }
+  let empty: std.Vec<std.meta.Expr> = [std.meta.u64_lit(mut b, 0) for _ in order]
+  let words_t = words_ty(mut b, given.len())
+  let given = words(mut b, given)
+  let empty = words(mut b, empty)
+  let to = quote {
+    let words: $(words_t) = $given;
+    $record(mut words, $text, $fill)
+  }
+
+  let local = std.meta.local(mut b, "words")
+  let inits: std.Vec<std.meta.FieldInit> = []
+  for k in 0..order.len() {
+    let field = fields[order[k]]
+    let ty = field.ty
+    inits.push(std.meta.FieldInit { name: field.name.clone(), value: quote { $unword::<$(ty)>($local, $k, $ask, $fill) } })
+  }
+  let made = std.meta.push_expr(mut b, .StructInit { ty: s.target, type_args: [], fields: inits })
+  let from = std.meta.seq(mut b, [
+    .Let { name: "words", ty: words_t, value: empty },
+    .Do { expr: quote { $unrecord($x, mut $local, $text, $fill) } },
+  ], made)
+
+  let parts: std.Vec<std.meta.Expr> = []
+  let field_def = std.meta.declared_use(s, "stellar.sdk.Spec.field")?
+  let describe = std.meta.declared_use(s, "stellar.sdk.describe")?
+  let out = std.meta.param(mut b, 0)
+  for i in order {
+    let doc = fields[i].doc.clone()
+    let name = fields[i].name.clone()
+    let ty = fields[i].ty
+    parts.push(quote { $field_def(mut $out, $doc, $name) })
+    parts.push(quote { $describe::<$(ty)>(mut $out) })
+  }
+  let about = described(mut b, s, info, "Struct", order.len(), parts)?
+  let is_map = std.meta.declared_use(s, "stellar.sdk.is_map")?
+  (to, from, quote { $is_map($x) }, about)
+}
+
+// the description of the type itself, which is only written once
+fn described(mut b: std.meta.Builder, s: std.meta.Schema, info: std.meta.DefInfo, entry: str, count: u64, move parts: std.Vec<std.meta.Expr>) -> std.meta.Expr fails { std.meta.Refused } {
+  let named = std.meta.declared_use(s, "stellar.sdk.Spec.named")?
+  let start = std.meta.declared_use(s, "stellar.sdk.Spec.entry")?
+  let number = std.meta.declared_use(s, "stellar.sdk.Spec.number")?
+  let close = std.meta.declared_use(s, "stellar.sdk.Spec.close")?
+  let kind = std.meta.enum_unit(mut b, std.meta.declared_use(s, "stellar.sdk.Entry")?, entry)
+  let out = std.meta.param(mut b, 0)
+  let doc = info.doc.clone()
+  let name = last_name(info.name)
+  let steps: std.Vec<std.meta.Expr> = [
+    quote { $start(mut $out, $kind, $doc, $name) },
+    quote { $number(mut $out, $count) },
+  ]
+  for part in parts { steps.push(part) }
+  steps.push(quote { $close(mut $out) })
+  let body = std.meta.block_stmts(mut b, steps)
+  let nothing = std.meta.unit(mut b)
+  let path = info.path.clone()
+  quote { if $named(mut $out, $name, $path) { $body } else { $nothing } }
+}
+
+// a type is known by its own name, without where it is from
+fn last_name(name: str) -> str {
+  let from: u64 = 0
+  for i in 0..name.len() { if name.byte(i) == '.' { from = i + 1 } }
+  name[from..].clone()
+}
+
+fn case_value(mut b: std.meta.Builder, s: std.meta.Schema, info: std.meta.DefInfo, variants: std.Vec<std.meta.Variant>) -> (std.meta.Expr, std.meta.Expr, std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+  if variants.is_empty() { fail refuse("", "an enum without cases has no value") }
+  let word = std.meta.declared_use(s, "stellar.sdk.word")?
+  let unword = std.meta.declared_use(s, "stellar.sdk.unword")?
+  let list = std.meta.declared_use(s, "stellar.sdk.list")?
+  let items = std.meta.declared_use(s, "stellar.sdk.items")?
+  let long_name = std.meta.declared_use(s, "stellar.sdk.long_name")?
+  let case_of = std.meta.declared_use(s, "stellar.sdk.case_of")?
+  let case_def = std.meta.declared_use(s, "stellar.sdk.Spec.case")?
+  let describe = std.meta.declared_use(s, "stellar.sdk.describe")?
+  let x = std.meta.param(mut b, 0)
+  let ask = std.meta.param(mut b, 1)
+  let fill = std.meta.param(mut b, 2)
+  let local = std.meta.local(mut b, "words")
+  let names: std.Vec<str> = [v.name.clone() for v in variants]
+  let text = name_list(names)
+
+  let to_arms: std.Vec<std.meta.MatchArm> = []
+  let from_arms: std.Vec<std.meta.MatchArm> = []
+  let parts: std.Vec<std.meta.Expr> = []
+  for i in 0..variants.len() {
+    let v = variants[i]
+    check_name(v.name, NAME_LIMIT)?
+    let name = v.name.clone()
+    let first = if is_short(name) { std.meta.u64_lit(mut b, symbol(name).val.bits) } else { quote { $long_name($name, $fill) } }
+    let given: std.Vec<std.meta.Expr> = [first]
+    let ops = std.meta.local_ops("f_", v.fields)
+    for k in 0..v.fields.len() {
+      let value = std.meta.read_op(mut b, ops[k])
+      let ty = v.fields[k].ty
+      given.push(quote { $word::<$(ty)>($value, $ask, $fill) })
+    }
+    let count = given.len()
+    let words_t = words_ty(mut b, count)
+    let given = words(mut b, given)
+    let body = quote {
+      let words: $(words_t) = $given;
+      $list(mut words, $fill)
+    }
+    to_arms.push(std.meta.arm(mut b, std.meta.variant_bind_pat(mut b, s.target, v.name, "f_", v.fields), body))
+
+    let inits: std.Vec<std.meta.FieldInit> = []
+    for k in 0..v.fields.len() {
+      let ty = v.fields[k].ty
+      let at = k + 1
+      inits.push(std.meta.FieldInit { name: v.fields[k].name.clone(), value: quote { $unword::<$(ty)>($local, $at, $ask, $fill) } })
+    }
+    let made = if v.positional {
+      std.meta.positional_variant(mut b, s.target, v.name, inits)
+    } else {
+      std.meta.push_expr(mut b, .EnumInit { ty: s.target, type_args: [], variant: v.name.clone(), fields: inits })
+    }
+    let empty = words(mut b, [std.meta.u64_lit(mut b, 0) for _ in 0..count])
+    let body = std.meta.seq(mut b, [
+      .Let { name: "words", ty: words_t, value: empty },
+      .Do { expr: quote { $items($x, mut $local, $fill) } },
+    ], made)
+    // the host has stopped already when the name is none of these
+    let pat = if i + 1 == variants.len() { std.meta.wild_pat(mut b) } else { std.meta.push_pat(mut b, .Lit { lit: .U64 { value: i } }) }
+    from_arms.push(std.meta.arm(mut b, pat, body))
+
+    let out = std.meta.param(mut b, 0)
+    let doc = v.doc.clone()
+    let held = v.fields.len()
+    parts.push(quote { $case_def(mut $out, $doc, $name, $held) })
+    for field in v.fields {
+      let ty = field.ty
+      parts.push(quote { $describe::<$(ty)>(mut $out) })
+    }
+  }
+  let to = quote { match $x { ..$to_arms } }
+  let count = variants.len()
+  let from = quote { match $case_of($x, $count, $text, $ask, $fill) { ..$from_arms } }
+  let about = described(mut b, s, info, "Union", variants.len(), parts)?
+  let is_list = std.meta.declared_use(s, "stellar.sdk.is_list")?
+  (to, from, quote { $is_list($x) }, about)
+}
+
+fn number_value(mut b: std.meta.Builder, s: std.meta.Schema, info: std.meta.DefInfo, variants: std.Vec<std.meta.Variant>) -> (std.meta.Expr, std.meta.Expr, std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+  let code_val = std.meta.declared_use(s, "stellar.sdk.code_val")?
+  let code_of = std.meta.declared_use(s, "stellar.sdk.code_of")?
+  let no_case = std.meta.declared_use(s, "stellar.sdk.no_case")?
+  let codes = codes_of(variants, 0)?
+  let x = std.meta.param(mut b, 0)
+  let arms = [std.meta.arm(
+    mut b,
+    std.meta.variant_bind_pat(mut b, s.target, variants[i].name, "", variants[i].fields),
+    std.meta.uint_lit(mut b, codes[i].to_u64()),
+  ) for i in 0..variants.len()]
+  let u32_t = std.meta.push_ty(mut b, .Scalar { kind: .U32 })
+  let to = quote {
+    let code: $(u32_t) = match $x { ..$arms };
+    $code_val(code)
+  }
+  let which = quote { $code_of($x) }
+  let from = from_codes(mut b, s.target, variants, codes, which, no_case)
+  let is_number = std.meta.declared_use(s, "stellar.sdk.is_number")?
+  let known: std.Vec<std.meta.MatchArm> = []
+  for code in codes {
+    known.push(std.meta.arm(mut b, std.meta.push_pat(mut b, .Lit { lit: .U32 { value: code } }), std.meta.bool_lit(mut b, true)))
+  }
+  known.push(std.meta.arm(mut b, std.meta.wild_pat(mut b), std.meta.bool_lit(mut b, false)))
+  let fits = quote { $is_number($x) && match $code_of($x) { ..$known } }
+  let about = numbered(mut b, s, info, "Enum", variants, codes)?
+  (to, from, fits, about)
+}
+
+// the numbers of the cases: what an attribute says, or one more than the case before
+fn codes_of(variants: std.Vec<std.meta.Variant>, first: u32) -> std.Vec<u32> fails { std.meta.Refused } {
+  if variants.is_empty() { fail refuse("", "an enum without cases has no value") }
+  let codes: std.Vec<u32> = []
+  for v in variants {
+    if !v.fields.is_empty() { fail refuse(v.name, "a case that is a number holds nothing else") }
+    let next = if codes.is_empty() { first } else { codes[codes.len() - 1] + 1 }
+    let code = std.meta.attr_int(v.attrs, "code", next.to_i64())?
+    if code < 0 || code > std.u32.MAX.to_i64() { fail refuse(v.name, "the number does not fit") }
+    for known in codes { if known.to_i64() == code { fail refuse(v.name, "another case has the same number") } }
+    codes.push(code.to_u32())
+  }
+  codes
+}
+
+fn from_codes(mut b: std.meta.Builder, target: std.meta.Def, variants: std.Vec<std.meta.Variant>, codes: std.Vec<u32>, which: std.meta.Expr, no_case: std.meta.Def) -> std.meta.Expr {
+  let arms: std.Vec<std.meta.MatchArm> = []
+  for i in 0..variants.len() {
+    let pat = std.meta.push_pat(mut b, .Lit { lit: .U32 { value: codes[i] } })
+    arms.push(std.meta.arm(mut b, pat, std.meta.enum_unit(mut b, target, variants[i].name)))
+  }
+  let any = std.meta.enum_unit(mut b, target, variants[0].name)
+  arms.push(std.meta.arm(mut b, std.meta.wild_pat(mut b), std.meta.block_tail(mut b, [quote { $no_case() }], any)))
+  quote { match $which { ..$arms } }
+}
+
+fn numbered(mut b: std.meta.Builder, s: std.meta.Schema, info: std.meta.DefInfo, entry: str, variants: std.Vec<std.meta.Variant>, codes: std.Vec<u32>) -> std.meta.Expr fails { std.meta.Refused } {
+  let numbered = std.meta.declared_use(s, "stellar.sdk.Spec.numbered")?
+  let out = std.meta.param(mut b, 0)
+  let parts: std.Vec<std.meta.Expr> = []
+  for i in 0..variants.len() {
+    let doc = variants[i].doc.clone()
+    let name = variants[i].name.clone()
+    let code = std.meta.uint_lit(mut b, codes[i].to_u64())
+    parts.push(quote { $numbered(mut $out, $doc, $name, $code) })
+  }
+  described(mut b, s, info, entry, variants.len(), parts)?
+}

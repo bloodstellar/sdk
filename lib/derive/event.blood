@@ -1,0 +1,184 @@
+namespace stellar.sdk
+
+/// Something that happened, for everyone who watches the ledger.
+///
+/// `@derive(stellar.sdk.Event)` writes `publish` for a struct: `Paid { from, to, amount }.publish()`.
+/// Its topics are the name of the struct in small letters, and then the fields with
+/// `@stellar.sdk.Event(topic: true)`. The other fields are the data.
+@deriver(derive_event, attrs: Event.Attrs, outputs: ["fn {T}.publish", "fn {T}.described", "const {T}_SPEC"], uses: [
+  Env, Events, Spec, Entry, Place, Form, word_of, word_of_name, event_map, event_list, event_empty, publish, describe,
+  Spec.new, Spec.entry, Spec.number, Spec.text, Spec.field, Spec.place, Spec.form, Spec.finish, std.Vec,
+])
+pub trait Event {}
+
+pub struct Event.Attrs {
+  /// On a field: one of the topics, by which events can be looked for.
+  pub topic: bool = false,
+
+  /// On the struct: the first topics, in the place of its name. One word, or two with a
+  /// space between them, or an empty text for none.
+  pub topics: str = "",
+
+  /// On the struct: the form of the data. A `map` of the fields, a `list` of them, or
+  /// the `value` of the only one.
+  pub data: str = "map",
+}
+
+const MOST_TOPICS: u64 = 4
+const MOST_WORDS: u64 = 2
+
+@budget(max_steps: 8000000)
+pub fn derive_event(s: std.meta.Schema) -> std.meta.DerivePlan {
+  try { event_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+fn event_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+  std.meta.check_target_non_generic(s, "stellar.sdk.Event")?
+  let info = std.meta.def_info(s, s.target)
+  let std.meta.DefShape.Struct { fields, .. } = info.shape else { fail refuse("", "an event is a struct") }
+  let attrs = std.meta.def_attrs(s, s.target)
+  let form = std.meta.attr_str(attrs, "data", "map")?
+  let first = [w.clone() for w in std.meta.attr_str(attrs, "topics", snake(last_name(info.name)))?.split(" ") if !w.is_empty()]
+  if first.len() > MOST_WORDS { fail refuse("", "an event begins with $MOST_WORDS words at most") }
+  for w in first { check_name(w, NAME_LIMIT)? }
+  let topics: std.Vec<std.meta.Field> = []
+  let data: std.Vec<std.meta.Field> = []
+  for field in fields {
+    check_name(field.name, FIELD_LIMIT)?
+    if std.meta.attr_bool(field.attrs, "topic")? { topics.push(field.clone()) } else { data.push(field.clone()) }
+  }
+  if first.len() + topics.len() > MOST_TOPICS { fail refuse("", "an event has $MOST_TOPICS topics at most, with its name as the first") }
+
+  let b = std.meta.builder(s)
+  let word_of = std.meta.declared_use(s, "stellar.sdk.word_of")?
+  let word_of_name = std.meta.declared_use(s, "stellar.sdk.word_of_name")?
+  let e = std.meta.param(mut b, 0)
+  let given: std.Vec<std.meta.Expr> = []
+  for w in first { given.push(if is_short(w) { std.meta.u64_lit(mut b, symbol(w).val.bits) } else { quote { $word_of_name($w) } }) }
+  for field in topics {
+    let ty = field.ty
+    let value = std.meta.field_expr(mut b, e, field.name)
+    given.push(quote { $word_of::<$(ty)>($value) })
+  }
+  let topics_t = words_ty(mut b, given.len())
+  let topics_e = words(mut b, given)
+
+  let order = if form == "map" { sorted(data) } else { [i for i in 0..data.len()] }
+  let held: std.Vec<std.meta.Expr> = []
+  for i in order {
+    let ty = data[i].ty
+    let value = std.meta.field_expr(mut b, e, data[i].name)
+    held.push(quote { $word_of::<$(ty)>($value) })
+  }
+  let u64_t = std.meta.u64_ty(mut b)
+  let data_e = match form {
+    "map" => {
+      let event_map = std.meta.declared_use(s, "stellar.sdk.event_map")?
+      let names: std.Vec<str> = [data[i].name.clone() for i in order]
+      let text = name_list(names)
+      let words_t = words_ty(mut b, held.len())
+      let held = words(mut b, held)
+      quote {
+        let words: $(words_t) = $held;
+        $event_map(words, $text)
+      }
+    },
+    "list" => {
+      let event_list = std.meta.declared_use(s, "stellar.sdk.event_list")?
+      let words_t = words_ty(mut b, held.len())
+      let held = words(mut b, held)
+      quote {
+        let words: $(words_t) = $held;
+        $event_list(words)
+      }
+    },
+    "value" => {
+      if held.len() > 1 { fail refuse("", "only one field can be the data by itself") }
+      let event_empty = std.meta.declared_use(s, "stellar.sdk.event_empty")?
+      if held.is_empty() { quote { $event_empty() } } else { held[0] }
+    },
+    _ => fail refuse("", "the data is a `map`, a `list` or a `value`"),
+  }
+  let publish = std.meta.declared_use(s, "stellar.sdk.publish")?
+  let spec = std.meta.push_expr(mut b, .Def { target: std.meta.emitted_def(SPEC_ITEM) })
+  let body = quote {
+    let topics: $(topics_t) = $topics_e;
+    let data: $(u64_t) = $data_e;
+    $publish($spec, topics, data)
+  }
+
+  let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+  let env_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "stellar.sdk.Env")?, args: [] })
+  let events_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "stellar.sdk.Events")?, args: [] })
+  let unit_t = std.meta.push_ty(mut b, .Unit)
+  let described = event_spec(mut b, s, info, fields, first, form)?
+  let described_c = std.meta.fn_call(mut b, std.meta.emitted_def(DESCRIBED_ITEM), [])
+  let bytes_t = bytes_ty(mut b, s)?
+  std.meta.items(b, [
+    .Fn { name: "${info.name}.described", params: [], return_type: bytes_t, needs: [], overflow: .Default, body: described },
+    .Const { name: "${info.name}_SPEC", ty: bytes_t, value: described_c },
+    .Fn {
+      name: "${info.name}.publish",
+      params: [param_of("e", self_t)],
+      return_type: unit_t,
+      needs: [env_t, events_t],
+      overflow: .Default,
+      body,
+    },
+  ])
+}
+
+// the order of the items that a derive writes
+const DESCRIBED_ITEM: u64 = 0
+const SPEC_ITEM: u64 = 1
+
+fn bytes_ty(mut b: std.meta.Builder, s: std.meta.Schema) -> std.meta.Ty fails { std.meta.Refused } {
+  let u8_t = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
+  std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Vec")?, args: [u8_t] })
+}
+
+fn param_of(name: str, ty: std.meta.Ty) -> std.meta.ParamSig {
+  std.meta.ParamSig { name: name.clone(), ty, convention: .Read, attrs: [], refined: .None }
+}
+
+fn event_spec(mut b: std.meta.Builder, s: std.meta.Schema, info: std.meta.DefInfo, fields: std.Vec<std.meta.Field>, first: std.Vec<str>, form: str) -> std.meta.Expr fails { std.meta.Refused } {
+  let new = std.meta.declared_use(s, "stellar.sdk.Spec.new")?
+  let entry = std.meta.declared_use(s, "stellar.sdk.Spec.entry")?
+  let number = std.meta.declared_use(s, "stellar.sdk.Spec.number")?
+  let text = std.meta.declared_use(s, "stellar.sdk.Spec.text")?
+  let field_def = std.meta.declared_use(s, "stellar.sdk.Spec.field")?
+  let describe = std.meta.declared_use(s, "stellar.sdk.describe")?
+  let place = std.meta.declared_use(s, "stellar.sdk.Spec.place")?
+  let form_def = std.meta.declared_use(s, "stellar.sdk.Spec.form")?
+  let finish = std.meta.declared_use(s, "stellar.sdk.Spec.finish")?
+  let spec_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "stellar.sdk.Spec")?, args: [] })
+  let kind = std.meta.enum_unit(mut b, std.meta.declared_use(s, "stellar.sdk.Entry")?, "Event")
+  let place_def = std.meta.declared_use(s, "stellar.sdk.Place")?
+  let form_t = std.meta.declared_use(s, "stellar.sdk.Form")?
+  let out = std.meta.local(mut b, "spec")
+  let doc = info.doc.clone()
+  let name = last_name(info.name)
+  let words = first.len()
+  let count = fields.len()
+  let steps: std.Vec<std.meta.Step> = [
+    .Let { name: "spec", ty: spec_t, value: quote { $new() } },
+    .Do { expr: quote { $entry(mut $out, $kind, $doc, $name) } },
+    .Do { expr: quote { $number(mut $out, $words) } },
+  ]
+  for w in first { steps.push(.Do { expr: quote { $text(mut $out, $w) } }) }
+  steps.push(.Do { expr: quote { $number(mut $out, $count) } })
+  for field in fields {
+    let doc = field.doc.clone()
+    let name = field.name.clone()
+    let ty = field.ty
+    let is_topic = std.meta.attr_bool(field.attrs, "topic")?
+    let where = std.meta.enum_unit(mut b, place_def, if is_topic { "Topic" } else { "Data" })
+    steps.push(.Do { expr: quote { $field_def(mut $out, $doc, $name) } })
+    steps.push(.Do { expr: quote { $describe::<$(ty)>(mut $out) } })
+    steps.push(.Do { expr: quote { $place(mut $out, $where) } })
+  }
+  let form_name = if form == "map" { "Map" } else if form == "list" { "Vec" } else { "Single" }
+  let kind = std.meta.enum_unit(mut b, form_t, form_name)
+  steps.push(.Do { expr: quote { $form_def(mut $out, $kind) } })
+  std.meta.seq(mut b, steps, quote { $finish(move $out) })
+}

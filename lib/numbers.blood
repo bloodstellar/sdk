@@ -1,0 +1,245 @@
+namespace stellar.sdk
+
+/// A whole number from 0 to 2^128 - 1.
+@derive(Copy, Eq, Ord)
+pub struct U128 { pub high: u64, pub low: u64 }
+
+/// A whole number from -2^127 to 2^127 - 1, which is what amounts are.
+@derive(Copy, Eq, Ord)
+pub struct I128 { pub high: i64, pub low: u64 }
+
+pub const U128.MAX: U128 = U128 { high: std.u64.MAX, low: std.u64.MAX }
+pub const I128.MAX: I128 = I128 { high: std.i64.MAX, low: std.u64.MAX }
+pub const I128.MIN: I128 = I128 { high: std.i64.MIN, low: 0 }
+
+pub fn u128(n: u64) -> U128 { U128 { high: 0, low: n } }
+
+pub fn i128(n: i64) -> I128 { I128 { high: n >> 63, low: n.cast_unsigned() } }
+
+/// The sum. Like `+`, this and the functions below stop the program when the
+/// result does not fit.
+pub fn U128.add(a: U128, b: U128) -> U128 {
+  let (low, carry) = a.low.carrying_add(b.low, false)
+  U128 { high: a.high + b.high + if carry { 1 } else { 0 }, low }
+}
+
+pub fn U128.sub(a: U128, b: U128) -> U128 {
+  let (low, borrow) = a.low.borrowing_sub(b.low, false)
+  U128 { high: a.high - b.high - if borrow { 1 } else { 0 }, low }
+}
+
+pub fn U128.mul(a: U128, b: U128) -> U128 {
+  if a.high != 0 && b.high != 0 { overflow() }
+  let low = a.low.mul_wide(b.low)
+  U128 { high: low.hi + a.high * b.low + a.low * b.high, low: low.lo }
+}
+
+pub fn U128.div(a: U128, b: U128) -> U128 { a.div_rem(b).0 }
+
+pub fn U128.rem(a: U128, b: U128) -> U128 { a.div_rem(b).1 }
+
+/// The quotient and the rest.
+pub fn U128.div_rem(a: U128, b: U128) -> (U128, U128) {
+  if b.high == 0 {
+    let high = a.high / b.low
+    let (low, rest) = divide(a.high % b.low, a.low, b.low)
+    return (U128 { high, low }, u128(rest))
+  }
+  // both halved until the divisor has 64 bits, which is at most one too much
+  let shift = b.high.leading_zeros()
+  let top = shift_left(b, shift).high
+  let (guess, _) = divide(a.high >> 1, (a.high << 63) | (a.low >> 1), top)
+  let quotient = (guess >> (63 - shift)).saturating_sub(1)
+  let rest = a.sub(b.mul(u128(quotient)))
+  if rest < b { (u128(quotient), rest) } else { (u128(quotient + 1), rest.sub(b)) }
+}
+
+/// `a * b / c`, where only the result has to fit, rounded down.
+pub fn U128.mul_div_down(a: U128, b: U128, c: U128) -> U128 { wide_div(a, b, c).0 }
+
+/// `a * b / c`, where only the result has to fit, rounded up.
+pub fn U128.mul_div_up(a: U128, b: U128, c: U128) -> U128 {
+  let (quotient, rest) = wide_div(a, b, c)
+  if rest == u128(0) { quotient } else { quotient.add(u128(1)) }
+}
+
+pub fn I128.is_negative(a: I128) -> bool { a.high < 0 }
+
+pub fn I128.neg(a: I128) -> I128 { i128(0).sub(a) }
+
+pub fn I128.add(a: I128, b: I128) -> I128 {
+  let (low, carry) = a.low.carrying_add(b.low, false)
+  let high = a.high.wrapping_add(b.high).wrapping_add(if carry { 1 } else { 0 })
+  if a.is_negative() == b.is_negative() && (high < 0) != a.is_negative() { overflow() }
+  I128 { high, low }
+}
+
+pub fn I128.sub(a: I128, b: I128) -> I128 {
+  let (low, borrow) = a.low.borrowing_sub(b.low, false)
+  let high = a.high.wrapping_sub(b.high).wrapping_sub(if borrow { 1 } else { 0 })
+  if a.is_negative() != b.is_negative() && (high < 0) != a.is_negative() { overflow() }
+  I128 { high, low }
+}
+
+pub fn I128.mul(a: I128, b: I128) -> I128 { signed(a.size().mul(b.size()), a.is_negative() != b.is_negative()) }
+
+/// The quotient, rounded towards 0 as `/` does.
+pub fn I128.div(a: I128, b: I128) -> I128 { signed(a.size().div(b.size()), a.is_negative() != b.is_negative()) }
+
+/// The rest, with the sign of `a` as `%` has it.
+pub fn I128.rem(a: I128, b: I128) -> I128 {
+  // `%` stops here too, because the quotient does not fit
+  if a == I128.MIN && b == i128(-1) { overflow() }
+  signed(a.size().rem(b.size()), a.is_negative())
+}
+
+/// `a * b / c`, where only the result has to fit, rounded down.
+pub fn I128.mul_div_down(a: I128, b: I128, c: I128) -> I128 {
+  let negative = (a.is_negative() != b.is_negative()) != c.is_negative()
+  let (quotient, rest) = wide_div(a.size(), b.size(), c.size())
+  signed(if negative && rest != u128(0) { quotient.add(u128(1)) } else { quotient }, negative)
+}
+
+/// `a * b / c`, where only the result has to fit, rounded up.
+pub fn I128.mul_div_up(a: I128, b: I128, c: I128) -> I128 {
+  let negative = (a.is_negative() != b.is_negative()) != c.is_negative()
+  let (quotient, rest) = wide_div(a.size(), b.size(), c.size())
+  signed(if !negative && rest != u128(0) { quotient.add(u128(1)) } else { quotient }, negative)
+}
+
+/// How far the number is from 0.
+pub fn I128.size(a: I128) -> U128 {
+  if !a.is_negative() { return U128 { high: a.high.cast_unsigned(), low: a.low } }
+  let (low, borrow) = 0u64.borrowing_sub(a.low, false)
+  U128 { high: 0u64.wrapping_sub(a.high.cast_unsigned()).wrapping_sub(if borrow { 1 } else { 0 }), low }
+}
+
+fn signed(size: U128, negative: bool) -> I128 {
+  let low = if negative { 0u64.wrapping_sub(size.low) } else { size.low }
+  let high = if negative {
+    0u64.wrapping_sub(size.high).wrapping_sub(if size.low == 0 { 0 } else { 1 })
+  } else {
+    size.high
+  }
+  let result = I128 { high: high.cast_signed(), low }
+  if result.is_negative() != negative && size != u128(0) { overflow() }
+  result
+}
+
+pub fn U128.to_i128(a: U128) -> I128 fails { std.Overflow } {
+  if a.high >> 63 != 0 { fail std.Overflow {} }
+  I128 { high: a.high.cast_signed(), low: a.low }
+}
+
+pub fn U128.to_u64(a: U128) -> u64 fails { std.Overflow } {
+  if a.high != 0 { fail std.Overflow {} }
+  a.low
+}
+
+pub fn I128.to_u128(a: I128) -> U128 fails { std.Overflow } {
+  if a.is_negative() { fail std.Overflow {} }
+  U128 { high: a.high.cast_unsigned(), low: a.low }
+}
+
+pub fn I128.to_i64(a: I128) -> i64 fails { std.Overflow } {
+  let n = a.low.cast_signed()
+  if a.high != n >> 63 { fail std.Overflow {} }
+  n
+}
+
+impl std.Show for U128 {
+  fn show(a: Self, mut s: str) {
+    let digits: std.Vec<u8> = []
+    let left = a
+    loop {
+      let (rest, digit) = left.div_rem(u128(10))
+      digits.push('0' + digit.low.to_u8())
+      if rest == u128(0) { break }
+      left = rest
+    }
+    for i in 0..digits.len() { s.push_byte(digits[digits.len() - 1 - i] & 127) }
+  }
+}
+
+impl std.Show for I128 {
+  fn show(a: Self, mut s: str) {
+    if a.is_negative() { s.push_byte('-') }
+    a.size().show(mut s)
+  }
+}
+
+@cold
+fn overflow() { assert false }
+
+fn shift_left(a: U128, by: u64) -> U128 {
+  if by == 0 { return a }
+  U128 { high: (a.high << by) | (a.low >> (64 - by)), low: a.low << by }
+}
+
+// `high` is less than `by`, so that the quotient has 64 bits
+fn divide(high: u64, low: u64, by: u64) -> (u64, u64) {
+  if high == 0 { return (low / by, low % by) }
+  std.u64.div_rem_wide(std.u64.Wide { hi: high, lo: low }, by) ?? (0, 0)
+}
+
+// the product in four words, divided in two steps of three words by two
+fn wide_div(a: U128, b: U128, c: U128) -> (U128, U128) {
+  let low = a.low.mul_wide(b.low)
+  let left = a.high.mul_wide(b.low)
+  let right = a.low.mul_wide(b.high)
+  let high = a.high.mul_wide(b.high)
+  let (second, carry) = low.hi.carrying_add(left.lo, false)
+  let (second, more) = second.carrying_add(right.lo, false)
+  let (third, over) = left.hi.carrying_add(right.hi, carry)
+  let (third, above) = third.carrying_add(high.lo, more)
+  let fourth = high.hi + if over { 1 } else { 0 } + if above { 1 } else { 0 }
+  let rest = U128 { high: fourth, low: third }
+  if !(rest < c) { overflow() }
+  if c.high == 0 {
+    let (upper, rest) = divide(third, second, c.low)
+    let (lower, rest) = divide(rest, low.lo, c.low)
+    return (U128 { high: upper, low: lower }, u128(rest))
+  }
+  let shift = c.high.leading_zeros()
+  let by = shift_left(c, shift)
+  let rest = shift_left(rest, shift)
+  let tail = shift_left(U128 { high: second, low: low.lo }, shift)
+  let rest = if shift == 0 { rest } else { U128 { high: rest.high, low: rest.low | (second >> (64 - shift)) } }
+  let (upper, rest) = step(rest, tail.high, by)
+  let (lower, rest) = step(rest, tail.low, by)
+  (U128 { high: upper, low: lower }, shift_right(rest, shift))
+}
+
+fn shift_right(a: U128, by: u64) -> U128 {
+  if by == 0 { return a }
+  U128 { high: a.high >> by, low: (a.low >> by) | (a.high << (64 - by)) }
+}
+
+// one word of a quotient: `top` with `next` behind it, by a number with its highest bit set
+fn step(top: U128, next: u64, by: U128) -> (u64, U128) {
+  let guess = std.u64.MAX
+  let left = 0u64
+  let small = true
+  if top.high < by.high {
+    let (quotient, rest) = divide(top.high, top.low, by.high)
+    guess = quotient
+    left = rest
+  } else {
+    let (sum, over) = top.low.carrying_add(by.high, false)
+    left = sum
+    small = !over
+  }
+  while small {
+    let low = guess.mul_wide(by.low)
+    if low.hi < left || low.hi == left && low.lo <= next { break }
+    guess -= 1
+    let (sum, over) = left.carrying_add(by.high, false)
+    left = sum
+    small = !over
+  }
+  // the rest fits into two words, so what is above them does not matter
+  let low = guess.mul_wide(by.low)
+  let (rest, borrow) = next.borrowing_sub(low.lo, false)
+  let high = top.low.wrapping_sub(guess.wrapping_mul(by.high)).wrapping_sub(low.hi).wrapping_sub(if borrow { 1 } else { 0 })
+  (guess, U128 { high, low: rest })
+}

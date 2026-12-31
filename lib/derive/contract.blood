@@ -1,0 +1,249 @@
+namespace stellar.sdk
+
+/// A contract: a service whose operations are what others can call.
+///
+///     @derive(stellar.sdk.Contract)
+///     pub service Counter {
+///       /// Adds one, and says how many there are by now.
+///       fn increment() -> u32
+///     }
+///
+/// The derive writes for `Counter`:
+///
+/// - `Counter.call(op, args)`, which the file of the contract starts from,
+/// - `Counter.At(address)`, a layer with which other contracts and tests call it. When the
+///   other contract breaks down, so does the one that called it,
+/// - `Counter.try_increment(address)`, and the same for every other operation, for those who
+///   want to go on whatever happens: they fail with `stellar.sdk.CallFailed`,
+/// - the description of the contract that everyone can read in its file.
+///
+/// An operation called `constructor` runs once, when the contract is made, and one called
+/// `check_auth` decides whether the contract agrees to something, as an account does.
+@deriver(derive_contract, attrs: Contract.Attrs, outputs: ["fn {T}.call", "fn {T}.described", "const {T}_SPEC", "layer {T}.At", "fn {T}.try_{op}"], uses: [
+  Env, Calls, Args, Address, Val, Spec, Entry, Args.nth, result, failed, no_function, word_of, word_of_name, call, try_call, has_failed,
+  failure_of, Val.outcome, read, describe, describe_failure, Spec.new, Spec.entry, Spec.number, Spec.field, Spec.outcome, Spec.aside, Spec.finish,
+  std.Vec,
+])
+pub trait Contract {}
+
+@derive(Copy)
+pub struct Contract.Attrs {
+  /// The description lists the errors, but does not say of a function that it has any.
+  /// Standards like SEP-41 describe their functions that way.
+  pub hide_errors: bool = false,
+}
+
+// as many as there is room for in `Args`
+const MOST_PARAMS: u64 = 32
+
+@budget(max_steps: 32000000)
+pub fn derive_contract(s: std.meta.Schema) -> std.meta.DerivePlan {
+  try { contract_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+// the name under which the ledger knows an operation
+fn known_as(op: str) -> str { if op == "constructor" { "__constructor" } else if op == "check_auth" { "__check_auth" } else { op.clone() } }
+
+fn contract_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+  let info = std.meta.def_info(s, s.target)
+  let std.meta.DefShape.Service { ops, attrs, .. } = info.shape else { fail refuse("", "a contract is a service") }
+  if ops.is_empty() { fail refuse("", "a contract without operations can do nothing") }
+  for op in ops {
+    check_name(known_as(op.sig.name), NAME_LIMIT)?
+    if op.sig.params.len() > MOST_PARAMS { fail refuse(op.sig.name, "a function takes $MOST_PARAMS arguments at most") }
+    if op.sig.fails.len() > 1 { fail refuse(op.sig.name, "a function has one kind of error: put all of them into one enum") }
+    for param in op.sig.params {
+      check_name(param.name, FIELD_LIMIT)?
+      if !std.meta.is_read(param.convention) { fail refuse(op.sig.name, "`${param.name}` comes from outside: it cannot be `mut` or `move`") }
+    }
+  }
+  let b = std.meta.builder(s)
+  let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+  let env_t = named(mut b, s, "stellar.sdk.Env")?
+  let calls_t = named(mut b, s, "stellar.sdk.Calls")?
+  let args_t = named(mut b, s, "stellar.sdk.Args")?
+  let address_t = named(mut b, s, "stellar.sdk.Address")?
+  let u32_t = std.meta.push_ty(mut b, .Scalar { kind: .U32 })
+  let u64_t = std.meta.u64_ty(mut b)
+  let bytes_t = bytes_ty(mut b, s)?
+  let hide_errors = false
+  for attr in attrs { if attr.by.id == s.trait_def.id { hide_errors = std.meta.attr_bool(attr.args, "hide_errors")? } }
+  let described = contract_spec(mut b, s, ops, hide_errors)?
+  let described_c = std.meta.fn_call(mut b, std.meta.emitted_def(DESCRIBED_ITEM), [])
+  let called = dispatch(mut b, s, ops)?
+  let client = [std.meta.ImplFn { name: op.sig.name.clone(), overflow: .Default, body: ask(mut b, s, op)? } for op in ops]
+  let items: std.Vec<std.meta.Item> = [
+    .Fn { name: "${info.name}.described", params: [], return_type: bytes_t, needs: [], overflow: .Default, body: described },
+    .Const { name: "${info.name}_SPEC", ty: bytes_t, value: described_c },
+    .Fn {
+      name: "${info.name}.call",
+      params: [param_of("op", u32_t), param_of("args", args_t)],
+      return_type: u64_t,
+      needs: [self_t, env_t],
+      overflow: .Default,
+      body: called,
+    },
+    .Layer { name: "${info.name}.At", params: [param_of(CONTRACT, address_t)], needs: [env_t, calls_t], ops: client, target: .Some(s.target) },
+  ]
+  for op in ops {
+    let params: std.Vec<std.meta.ParamSig> = [param_of(CONTRACT, address_t)]
+    for param in op.sig.params { params.push(param_of(param.name, param.ty)) }
+    items.push(.Fn {
+      name: "${info.name}.try_${op.sig.name}",
+      params,
+      return_type: op.sig.return_type,
+      needs: [env_t, calls_t],
+      overflow: .Default,
+      body: attempt(mut b, s, op)?,
+    })
+  }
+  std.meta.items(b, items)
+}
+
+// a name that no parameter of an operation has
+const CONTRACT: str = "the_contract"
+
+fn named(mut b: std.meta.Builder, s: std.meta.Schema, name: str) -> std.meta.Ty fails { std.meta.Refused } {
+  std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, name)?, args: [] })
+}
+
+// runs the operation with the number `op`
+fn dispatch(mut b: std.meta.Builder, s: std.meta.Schema, ops: std.Vec<std.meta.OpSig>) -> std.meta.Expr fails { std.meta.Refused } {
+  let nth = std.meta.declared_use(s, "stellar.sdk.Args.nth")?
+  let read = std.meta.declared_use(s, "stellar.sdk.read")?
+  let result = std.meta.declared_use(s, "stellar.sdk.result")?
+  let failed = std.meta.declared_use(s, "stellar.sdk.failed")?
+  let no_function = std.meta.declared_use(s, "stellar.sdk.no_function")?
+  let args = std.meta.param(mut b, 1)
+  let arms: std.Vec<std.meta.MatchArm> = []
+  for i in 0..ops.len() {
+    let sig = ops[i].sig
+    let given: std.Vec<std.meta.CallArg> = []
+    for k in 0..sig.params.len() {
+      let ty = sig.params[k].ty
+      given.push(std.meta.read_arg(quote { $read::<$(ty)>($nth($args, $k)) }))
+    }
+    let called = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: true, member: sig.name.clone(), args: given })
+    let ret = sig.return_type
+    let body = if sig.fails.is_empty() {
+      quote { $result::<$(ret)>($called) }
+    } else {
+      quote { try { $result::<$(ret)>($called?) } catch { e => $failed(e) } }
+    }
+    arms.push(std.meta.arm(mut b, std.meta.push_pat(mut b, .Lit { lit: .U32 { value: i.to_u32() } }), body))
+  }
+  let spec = std.meta.push_expr(mut b, .Def { target: std.meta.emitted_def(SPEC_ITEM) })
+  arms.push(std.meta.arm(mut b, std.meta.wild_pat(mut b), quote { $no_function($spec) }))
+  let op = std.meta.param(mut b, 0)
+  quote { match $op { ..$arms } }
+}
+
+// the name of an operation for the host
+fn name_word(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
+  let name = known_as(sig.name)
+  if is_short(name) { return std.meta.u64_lit(mut b, symbol(name).val.bits) }
+  let word_of_name = std.meta.declared_use(s, "stellar.sdk.word_of_name")?
+  quote { $word_of_name($name) }
+}
+
+// what an operation is asked with
+fn asked_with(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.Vec<std.meta.Expr> fails { std.meta.Refused } {
+  let word_of = std.meta.declared_use(s, "stellar.sdk.word_of")?
+  let given: std.Vec<std.meta.Expr> = []
+  for param in sig.params {
+    let ty = param.ty
+    let value = std.meta.local(mut b, param.name)
+    given.push(quote { $word_of::<$(ty)>($value) })
+  }
+  given
+}
+
+// asks another contract for an operation, whose failure is one for this contract to handle
+fn attempt(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+  let sig = op.sig
+  let name = name_word(mut b, s, sig)?
+  let given = asked_with(mut b, s, sig)?
+  let words_t = words_ty(mut b, given.len())
+  let given = words(mut b, given)
+  let contract = std.meta.local(mut b, CONTRACT)
+  let ret = sig.return_type
+  let try_call = std.meta.declared_use(s, "stellar.sdk.try_call")?
+  let outcome = std.meta.declared_use(s, "stellar.sdk.Val.outcome")?
+  quote {
+    let words: $(words_t) = $given;
+    $outcome::<$(ret)>($try_call($contract, $name, words))?
+  }
+}
+
+// asks another contract for an operation
+fn ask(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+  let sig = op.sig
+  let name_e = name_word(mut b, s, sig)?
+  let given = asked_with(mut b, s, sig)?
+  let words_t = words_ty(mut b, given.len())
+  let given = words(mut b, given)
+  let contract = std.meta.local(mut b, CONTRACT)
+  let ret = sig.return_type
+  if sig.fails.is_empty() {
+    let call = std.meta.declared_use(s, "stellar.sdk.call")?
+    return quote {
+      let words: $(words_t) = $given;
+      $call::<$(ret)>($contract, $name_e, words)
+    }
+  }
+  let try_call = std.meta.declared_use(s, "stellar.sdk.try_call")?
+  let has_failed = std.meta.declared_use(s, "stellar.sdk.has_failed")?
+  let failure_of = std.meta.declared_use(s, "stellar.sdk.failure_of")?
+  let read = std.meta.declared_use(s, "stellar.sdk.read")?
+  let val_t = named(mut b, s, "stellar.sdk.Val")?
+  let error_t = std.meta.push_ty(mut b, .Named { def: sig.fails[0], args: [] })
+  quote {
+    let words: $(words_t) = $given;
+    let v: $(val_t) = $try_call($contract, $name_e, words);
+    if $has_failed(v) { fail $failure_of::<$(error_t)>(v) } else { $read::<$(ret)>(v) }
+  }
+}
+
+fn contract_spec(mut b: std.meta.Builder, s: std.meta.Schema, ops: std.Vec<std.meta.OpSig>, hide_errors: bool) -> std.meta.Expr fails { std.meta.Refused } {
+  let new = std.meta.declared_use(s, "stellar.sdk.Spec.new")?
+  let entry = std.meta.declared_use(s, "stellar.sdk.Spec.entry")?
+  let number = std.meta.declared_use(s, "stellar.sdk.Spec.number")?
+  let field_def = std.meta.declared_use(s, "stellar.sdk.Spec.field")?
+  let outcome = std.meta.declared_use(s, "stellar.sdk.Spec.outcome")?
+  let aside = std.meta.declared_use(s, "stellar.sdk.Spec.aside")?
+  let describe = std.meta.declared_use(s, "stellar.sdk.describe")?
+  let describe_failure = std.meta.declared_use(s, "stellar.sdk.describe_failure")?
+  let finish = std.meta.declared_use(s, "stellar.sdk.Spec.finish")?
+  let spec_t = named(mut b, s, "stellar.sdk.Spec")?
+  let out = std.meta.local(mut b, "spec")
+  let steps: std.Vec<std.meta.Step> = [.Let { name: "spec", ty: spec_t, value: quote { $new() } }]
+  let entry_def = std.meta.declared_use(s, "stellar.sdk.Entry")?
+  for op in ops {
+    let kind = std.meta.enum_unit(mut b, entry_def, "Function")
+    let doc = op.doc.clone()
+    let name = known_as(op.sig.name)
+    let count = op.sig.params.len()
+    steps.push(.Do { expr: quote { $entry(mut $out, $kind, $doc, $name) } })
+    steps.push(.Do { expr: quote { $number(mut $out, $count) } })
+    for param in op.sig.params {
+      let name = param.name.clone()
+      let ty = param.ty
+      steps.push(.Do { expr: quote { $field_def(mut $out, "", $name) } })
+      steps.push(.Do { expr: quote { $describe::<$(ty)>(mut $out) } })
+    }
+    let ret = op.sig.return_type
+    let gives = !(std.meta.ty_node(s, ret) is .Unit)
+    let fails = !op.sig.fails.is_empty()
+    let says_it = fails && !hide_errors
+    let count: u64 = if gives || says_it { 1 } else { 0 }
+    steps.push(.Do { expr: quote { $number(mut $out, $count) } })
+    if says_it { steps.push(.Do { expr: quote { $outcome(mut $out) } }) }
+    if count > 0 { steps.push(.Do { expr: quote { $describe::<$(ret)>(mut $out) } }) }
+    if fails {
+      let error_t = std.meta.push_ty(mut b, .Named { def: op.sig.fails[0], args: [] })
+      steps.push(.Do { expr: quote { $describe_failure::<$(error_t)>(mut $out) } })
+      if !says_it { steps.push(.Do { expr: quote { $aside(mut $out) } }) }
+    }
+  }
+  std.meta.seq(mut b, steps, quote { $finish(move $out) })
+}

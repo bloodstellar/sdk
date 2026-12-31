@@ -1,0 +1,389 @@
+namespace stellar.wasm
+
+const ADD: Op = Op { code: I32_ADD, a: 0, b: 0 }
+
+fn get(variable: u64) -> Op { with(LOCAL_GET, variable) }
+
+fn set(variable: u64) -> Op { with(LOCAL_SET, variable) }
+
+fn call(f: u64) -> Op { with(CALL, f) }
+
+/// A function as the tests write it, without the instruction at its end.
+struct Sketch { params: Vec<u8>, results: Vec<u8>, locals: Vec<u8>, code: Vec<Op> }
+
+// a module where the functions have the numbers of their places, and the first `open` can be
+// called from outside
+fn module_of(open: u64, sketches: Vec<Sketch>) -> Module {
+  let m = Module { types: [], functions: [], table: .None, memory: .None, globals: [], exports: [], elements: [], data: [], custom: [] }
+  for s in sketches {
+    let code = s.code.clone()
+    code.push(bare(END))
+    let type = add_type(mut m, FuncType { params: s.params.clone(), results: s.results.clone() })
+    m.functions.push(Function { name: "", type, host: .None, locals: s.locals.clone(), code, tables: [] })
+  }
+  for i in 0..open { m.exports.push(Export { name: "f$i", kind: .Function, index: i }) }
+  m
+}
+
+// the code of a function without the instruction at its end
+fn code_in(m: Module, f: u64) -> Vec<Op> { m.functions[f].code[..m.functions[f].code.len() - 1].to_vec() }
+
+fn cleaned(code: Vec<Op>) -> Vec<Op> {
+  let m = module_of(1, [Sketch { params: [I32], results: [I32], locals: [I32, I32], code: code.clone() }])
+  clean(mut m)
+  code_in(m, 0)
+}
+
+test "code that does nothing goes away" {
+  // what is known is worked out
+  assert cleaned([i32_const(2), i32_const(3), ADD]) == [i32_const(5)]
+  // a value that nobody reads is not made
+  assert cleaned([get(0), i32_const(1), ADD, set(1), get(0)]) == [get(0)]
+  // nothing comes to what stands behind a jump
+  assert cleaned([with(BLOCK, NO_VALUE), with(BR, 0), get(0), set(1), bare(END), get(0)]) == [get(0)]
+  // a jump that never happens, and one that always does
+  let jump: Vec<Op> = [with(BLOCK, NO_VALUE), i32_const(0), with(BR_IF, 0), get(0), bare(RETURN), bare(END), i32_const(9)]
+  assert cleaned(jump) == [get(0)]
+  jump[1] = i32_const(1)
+  assert cleaned(jump) == [i32_const(9)]
+}
+
+test "code that does something stays" {
+  let loops = [
+    with(LOOP, NO_VALUE), get(1), i32_const(1), ADD, with(LOCAL_TEE, 1), get(0), bare(I32_EQ), with(BR_IF, 1), with(BR, 0), bare(END), bare(UNREACHABLE),
+  ]
+  let wrapped: Vec<Op> = [with(BLOCK, NO_VALUE)]
+  wrapped.append_copy(loops.to_vec())
+  wrapped.append_copy([bare(END), get(1)])
+  let after = cleaned(wrapped)
+  assert after.contains(with(LOOP, NO_VALUE)) && after.contains(with(BR, 0)) && after[after.len() - 1] == get(1)
+}
+
+test "a parameter that is always the same number is not handed over" {
+  let m = module_of(2, [
+    Sketch { params: [I32], results: [I32], locals: [], code: [get(0), i32_const(7), call(2)] },
+    Sketch { params: [I32], results: [I32], locals: [], code: [i32_const(4), i32_const(7), call(2)] },
+    Sketch { params: [I32, I32], results: [I32], locals: [], code: [get(1), get(0), ADD] },
+  ])
+  assert drop_params(mut m)
+  assert code_in(m, 0) == [get(0), call(2)]
+  assert code_in(m, 1) == [i32_const(4), call(2)]
+  assert code_in(m, 2) == [i32_const(7), get(0), ADD]
+  assert m.types[m.functions[2].type].params == [I32]
+  assert !drop_params(mut m)
+}
+
+test "functions with the same code become one" {
+  let twin = Sketch { params: [I32], results: [I32], locals: [], code: [get(0), i32_const(3), ADD] }
+  let m = module_of(1, [
+    Sketch { params: [I32], results: [I32], locals: [], code: [get(0), call(1), call(2)] },
+    twin,
+    Sketch { params: [I32], results: [I32], locals: [], code: [get(0), i32_const(3), ADD] },
+  ])
+  merge(mut m)
+  assert code_in(m, 0) == [get(0), call(1), call(1)]
+}
+
+test "a function that decides by a number becomes one for each number" {
+  // gives 10 or 20, with much to do before that
+  let work: Vec<Op> = []
+  for _ in 0..12 { work.append_copy([get(0), i32_const(1), ADD, with(GLOBAL_SET, 0)]) }
+  let either = [with(BLOCK, NO_VALUE), get(1), with(BR_IF, 0), i32_const(10), bare(RETURN), bare(END)].to_vec()
+  either.append_copy(work)
+  either.push(i32_const(20))
+  let m = module_of(2, [
+    Sketch { params: [I32], results: [I32], locals: [], code: [get(0), i32_const(0), call(2)] },
+    Sketch { params: [I32], results: [I32], locals: [], code: [get(0), i32_const(1), call(2)] },
+    Sketch { params: [I32, I32], results: [I32], locals: [], code: either },
+  ])
+  m.globals.push(Global { type: I32, changes: true, start: [i32_const(0)] })
+  assert choose(mut m)
+  loop { if !(drop_params(mut m) || put_in_place(mut m)) { break } }
+  clean(mut m)
+  assert code_in(m, 0) == [i32_const(10)] || code_in(m, 0).len() < 4
+  let second = code_in(m, 1)
+  let last = second[second.len() - 1]
+  assert last == i32_const(20) || last.code == CALL
+}
+
+test "a function with one caller goes there" {
+  let m = module_of(1, [
+    Sketch { params: [I32], results: [I32], locals: [], code: [get(0), i32_const(5), call(1), i32_const(1), ADD] },
+    // leaves early if both are the same
+    Sketch {
+      params: [I32, I32], results: [I32], locals: [I32],
+      code: [with(BLOCK, NO_VALUE), get(0), get(1), bare(I32_EQ), with(BR_IF, 0), get(1), bare(RETURN), bare(END), get(2)],
+    },
+  ])
+  assert put_inside(mut m)
+  assert code_in(m, 0) == [
+    get(0), set(1), i32_const(5), set(2),
+    with(BLOCK, I32_VALUE), with(BLOCK, NO_VALUE), get(1), i32_const(5), bare(I32_EQ), with(BR_IF, 0), i32_const(5), with(BR, 1), bare(END), get(3), bare(END),
+    i32_const(1), ADD,
+  ]
+  assert m.functions[0].locals == [I32, I32, I32]
+}
+
+fn passes_on(next: u64) -> Sketch { Sketch { params: [I32, I32], results: [I64], locals: [], code: [get(0), get(1), call(next)] } }
+
+test "arguments are found through functions that only call the next one" {
+  let load = Op { code: I64_LOAD, a: 3, b: 8 }
+  let m = module_of(0, [
+    passes_on(1),
+    passes_on(2),
+    Sketch { params: [I32, I32], results: [I64], locals: [], code: [get(1), load, get(1), i32_const(16), ADD, Op { b: 0, ..load }, bare(I64_OR)] },
+  ])
+  let entry: Vec<Op> = [get(0), get(1), call(0)]
+  let .Some(f) = take_args(mut m, entry) else { return assert false }
+  // the second and the third argument, behind the number of the function
+  assert code_in(m, f) == [get(2), get(3), bare(I64_OR)]
+  // one that only calls itself leads nowhere, but the search ends
+  let m = module_of(0, [passes_on(0)])
+  assert take_args(mut m, entry) is .None
+}
+
+test "what is written once and stays is not written at all" {
+  // a copy of a parameter, and one of a copy
+  assert cleaned([get(0), set(1), get(1), set(2), get(2), get(1), ADD]) == [get(0), get(0), ADD]
+  // the parameter changes in between, sometimes
+  let changes: Vec<Op> = [
+    get(0), set(1), with(BLOCK, NO_VALUE), get(0), with(BR_IF, 0), i32_const(9), set(0), bare(END), get(1), get(0), ADD, get(1), ADD,
+  ]
+  assert cleaned(changes) == changes
+  // who jumps over the copy finds zero
+  let jumps: Vec<Op> = [with(BLOCK, NO_VALUE), get(0), with(BR_IF, 0), i32_const(7), set(1), bare(END), get(1)]
+  assert cleaned(jumps) == jumps
+}
+
+test "zeros at the start are there already" {
+  assert cleaned([i32_const(0), set(1), get(0), with(LOCAL_TEE, 1), get(1), ADD]) == [get(0), get(0), ADD]
+  // but not when a loop comes by again
+  let again: Vec<Op> = [
+    with(LOOP, NO_VALUE), i32_const(0), set(1), with(BLOCK, NO_VALUE), get(0), with(BR_IF, 0), get(0), set(1), bare(END),
+    get(1), with(BR_IF, 0), bare(END), get(1),
+  ]
+  assert cleaned(again) == again
+}
+
+test "comparisons are turned around, and are zero or one" {
+  let not_equal = bare(0x47)
+  assert cleaned([get(0), i32_const(3), bare(I32_EQ), bare(I32_EQZ)]) == [get(0), i32_const(3), not_equal]
+  assert cleaned([get(0), i32_const(3), bare(I32_EQ), i32_const(1), bare(I32_AND)]) == [get(0), i32_const(3), bare(I32_EQ)]
+  assert cleaned([get(0), i32_const(0), bare(I32_EQ)]) == [get(0), bare(I32_EQZ)]
+  // every one of them says the opposite of its opposite
+  for code in 0x46u64..0x5B {
+    if code == I64_EQZ { continue }
+    let .Some(other) = opposite(code) else { return assert false }
+    assert opposite(other) == .Some(code) && other != code
+  }
+  assert opposite(I32_EQZ) is .None && opposite(I64_EQZ) is .None && opposite(0x5B) is .None
+}
+
+// the start and the end of a function that keeps 16 bytes in memory, which variable 1 points to
+const TAKES_ROOM: [Op; 5] = [
+  Op { code: GLOBAL_GET, a: 0, b: 0 }, Op { code: I32_CONST, a: 16, b: 0 }, Op { code: I32_SUB, a: 0, b: 0 }, Op { code: LOCAL_TEE, a: 1, b: 0 },
+  Op { code: GLOBAL_SET, a: 0, b: 0 },
+]
+const GIVES_BACK: [Op; 4] = [
+  Op { code: LOCAL_GET, a: 1, b: 0 }, Op { code: I32_CONST, a: 16, b: 0 }, Op { code: I32_ADD, a: 0, b: 0 }, Op { code: GLOBAL_SET, a: 0, b: 0 },
+]
+
+fn with_stack(open: u64, sketches: Vec<Sketch>) -> Module {
+  let m = module_of(open, sketches)
+  m.globals.push(Global { type: I32, changes: true, start: [i32_const(32_768)] })
+  m
+}
+
+fn keeper(inside: Vec<Op>) -> Sketch {
+  let code = TAKES_ROOM.to_vec()
+  code.append_copy(inside)
+  code.append_copy(GIVES_BACK.to_vec())
+  code.push(get(0))
+  Sketch { params: [I32], results: [I32], locals: [I32], code }
+}
+
+test "what functions keep in memory gets places that do not overlap" {
+  let store = Op { code: I32_STORE, a: 2, b: 8 }
+  let first = ARGS + 8 * MOST_ARGS
+  let m = with_stack(2, [
+    // two that others can call, a function that both of them need, and one that only that one needs
+    keeper([get(1), get(0), store, get(0), call(2), bare(DROP)]),
+    keeper([get(1), i32_const(4), store, get(0), call(2), bare(DROP), get(0), call(3), bare(DROP)]),
+    keeper([get(1), i32_const(8), ADD, call(3), bare(DROP)]),
+    keeper([get(1), get(0), store]),
+  ])
+  assert fix_frames(mut m)
+  assert code_in(m, 0) == [i32_const(first), get(0), store, get(0), call(2), bare(DROP), get(0)]
+  assert code_in(m, 2) == [i32_const(first + 16), i32_const(8), ADD, call(3), bare(DROP), get(0)]
+  // behind the longest way to it
+  assert code_in(m, 3) == [i32_const(first + 32), get(0), store, get(0)]
+  assert !fix_frames(mut m)
+
+  // a function that can call itself needs a new place each time
+  let again = with_stack(1, [keeper([get(0), call(1), bare(DROP)]), keeper([get(0), call(0), bare(DROP)])])
+  let before = [code_in(again, i) for i in 0..2]
+  assert !fix_frames(mut again) && [code_in(again, i) for i in 0..2] == before
+  // one that does something else with the stack keeps it
+  let other = with_stack(1, [keeper([with(GLOBAL_GET, 0), bare(DROP)])])
+  assert !fix_frames(mut other) && code_in(other, 0).len() == 12
+}
+
+// asks the host for one of four things, and is told for which
+fn one_of_four() -> Sketch {
+  let code: Vec<Op> = [with(BLOCK, NO_VALUE) for _ in 0..5]
+  code.push(get(0))
+  code.push(with(BR_TABLE, 0))
+  for i in 0..4 { code.append_copy([bare(END), get(1), call(2 + i), bare(RETURN)]) }
+  code.append_copy([bare(END), bare(UNREACHABLE)])
+  Sketch { params: [I32, I64], results: [I64], locals: [], code }
+}
+
+test "what nobody asks for goes away, and with it what it needs of the host" {
+  let m = module_of(1, [
+    Sketch { params: [I64], results: [I64], locals: [], code: [i32_const(1), get(0), call(1), i32_const(2), get(0), call(1), bare(I64_OR)] },
+    one_of_four(),
+  ])
+  m.functions[1].tables = [[0, 1, 2, 3, 4]]
+  let type = add_type(mut m, FuncType { params: [I64], results: [I64] })
+  for name in ["a", "b", "c", "d"] {
+    m.functions.push(Function { name: "", type, host: .Some(HostName { module: "x", name: name.clone(), uses_memory: false }), locals: [], code: [], tables: [] })
+  }
+  let cases = [case_of(m.functions[1], 0, i32_const(i), 2) for i in [1u64, 2]]
+  assert only_for(m, reach(m).functions, 1, cases) == 2
+  // either only these two things are left in the function
+  let left = m.clone()
+  assert narrow(mut left)
+  clean(mut left)
+  assert [op.a for op in left.functions[1].code if op.code == CALL] == [3, 4]
+  assert !narrow(mut left)
+  // or each of them gets a function
+  assert choose(mut m)
+  assert [op.a for op in m.functions[0].code if op.code == CALL] == [6, 7]
+  assert code_in(m, 6) == [get(1), call(3)] && code_in(m, 7) == [get(1), call(4)]
+}
+
+test "a function that goes into a loop begins with zeros each time" {
+  let m = module_of(1, [
+    Sketch { params: [], results: [], locals: [], code: [with(LOOP, NO_VALUE), call(1), with(BR, 0), bare(END)] },
+    Sketch { params: [], results: [], locals: [I64], code: [get(0), bare(DROP), i64_const(1), set(0)] },
+  ])
+  assert put_inside(mut m)
+  assert code_in(m, 0)[..3].to_vec() == [with(LOOP, NO_VALUE), i64_const(0), set(0)]
+}
+
+test "a contract from elsewhere keeps what others look for" {
+  let m = module_of(2, [
+    Sketch { params: [], results: [], locals: [], code: [] },
+    Sketch { params: [], results: [I64], locals: [], code: [i32_const(1), i32_const(2), ADD, bare(DROP), i64_const(4), i64_const(4), call(2)] },
+  ])
+  let type = add_type(mut m, FuncType { params: [I64, I64], results: [I64] })
+  m.functions.push(Function { name: "", type, host: .Some(HostName { module: "b", name: "j", uses_memory: true }), locals: [], code: [], tables: [] })
+  m.exports[0].name = "_"
+  m.exports.push(Export { name: "memory", kind: .Memory, index: 0 })
+  m.exports.push(Export { name: "__heap_base", kind: .Global, index: 0 })
+  m.globals.push(Global { type: I32, changes: false, start: [i32_const(1_048_576)] })
+  m.memory = .Some(Limits { least: 17, most: .None })
+  m.data = [Data { at: 1_048_576, bytes: [7, 0, 0] }]
+  m.custom = [Custom { name: SPEC, bytes: [1, 2] }, Custom { name: "producers", bytes: [3] }]
+  let shares: Vec<Share> = []
+  let whole = write_module(m, mut shares)
+
+  let less = read_module(shrink(whole)?)?
+  assert [e.name.clone() for e in less.exports] == ["f1", "memory"]
+  assert code_in(less, 1) == [i64_const(4), i64_const(4), call(0)]
+  // only the host reads the memory, and it is still there
+  assert less.memory is .Some(_) && less.data[0].at == 1_048_576 && less.data[0].bytes == [7]
+  assert less.globals.is_empty() && less.custom.len() == 1 && less.custom[0].bytes == [1, 2]
+
+  let n = count(whole)?
+  assert n.n_instructions == 9 && n.n_functions == 2 && n.n_imports == 1 && n.n_exports == 4 && n.n_data_segments == 3
+  assert memory(shrink(whole)?)? < memory(whole)?
+
+  m.data.push(Data { at: 1_048_578, bytes: [1] })
+  let why = try { let _ = shrink(write_module(m, mut shares))?; "" } catch { why => why.reason }
+  assert why == "two parts of the data are in the same place"
+}
+
+test "short gaps in the data are filled, and long ones are not" {
+  let long: Vec<u8> = Vec.filled(200, 0)
+  long[0] = 1
+  long[199] = 2
+  let data = shorten([Data { at: 1000, bytes: [0, 5, 0, 0] }, Data { at: 1010, bytes: [6] }, Data { at: 2000, bytes: long }])
+  assert [d.at for d in data] == [1001, 2000, 2199]
+  assert data[0].bytes == [5, 0, 0, 0, 0, 0, 0, 0, 0, 6]
+}
+
+fn named(name: str) -> stellar.xdr.ScSpecTypeDef { .Udt(stellar.xdr.ScSpecTypeUdt { name: std.bytes.of_str(name) }) }
+
+fn list_with(move item: stellar.xdr.ScSpecTypeDef) -> stellar.xdr.ScSpecTypeDef { .Vec(std.Box.new(stellar.xdr.ScSpecTypeVec { element_type: item })) }
+
+fn bytes_of(length: u32) -> stellar.xdr.ScSpecTypeDef { .BytesN(stellar.xdr.ScSpecTypeBytesN { n: length }) }
+
+fn struct_of(name: str, doc: str, names: Vec<str>) -> stellar.xdr.ScSpecEntry {
+  let fields = [stellar.xdr.ScSpecUdtStructFieldV0 { doc: [], name: std.bytes.of_str(field), type_: .U32 } for field in names]
+  .UdtStructV0(stellar.xdr.ScSpecUdtStructV0 { doc: std.bytes.of_str(doc), lib: [], name: std.bytes.of_str(name), fields })
+}
+
+fn function_of(name: str, takes: Vec<(str, stellar.xdr.ScSpecTypeDef)>, gives: Vec<stellar.xdr.ScSpecTypeDef>) -> stellar.xdr.ScSpecFunctionV0 {
+  let inputs = [stellar.xdr.ScSpecFunctionInputV0 { doc: [], name: std.bytes.of_str(t.0), type_: t.1.clone() } for t in takes]
+  stellar.xdr.ScSpecFunctionV0 { doc: [], name: std.bytes.of_str(name), inputs, outputs: gives.clone() }
+}
+
+test "an interface is written so that it compiles, whatever the contract leaves out" {
+  let point = struct_of("Point", "Where it is.", ["x"])
+  let fails: stellar.xdr.ScSpecTypeDef = .Result(std.Box.new(stellar.xdr.ScSpecTypeResult { ok_type: .Void, error_type: .SError }))
+  let i = Interface {
+    protocol: 22,
+    functions: [
+      function_of("__constructor", [("match", named("Pair")), ("at", named("Point"))], []),
+      function_of("route", [("ways", list_with(named("Branch"))), ("last", named("Branch"))], [.Option(std.Box.new(stellar.xdr.ScSpecTypeOption { value_type: named("Price") }))]),
+      function_of("__check_auth", [("contexts", list_with(named("Context")))], [fails]),
+      function_of("names", [("long", bytes_of(33)), ("short", bytes_of(4)), ("usual", bytes_of(32))], [bytes_of(4)]),
+    ],
+    types: [struct_of("Pair", "", ["0", "1"]), point.clone(), point],
+    events: [],
+    notes: [],
+    exports: [],
+  }
+  assert i.source("Point") == """
+    // The contract does not say what these are, so they can be any value: Branch, Price
+
+    @derive(stellar.sdk.Value, Copy)
+    @stellar.sdk.Value(bytes: 4)
+    pub struct Bytes4 { pub bytes: stellar.sdk.Bytes }
+
+    @derive(stellar.sdk.Value, Copy)
+    @stellar.sdk.Value(bytes: 33)
+    pub struct Bytes33 { pub bytes: stellar.sdk.Bytes }
+
+    /// Where it is.
+    @derive(stellar.sdk.Value)
+    pub struct Point {
+      pub x: u32
+    }
+
+    @derive(stellar.sdk.Contract)
+    pub service PointContract {
+      fn constructor(r#match: (u32, u32), at: Point)
+
+      fn route(ways: stellar.sdk.Vec<stellar.sdk.Val>, last: stellar.sdk.Val) -> Option<stellar.sdk.Val>
+
+      fn check_auth(contexts: stellar.sdk.Vec<stellar.sdk.Context>) fails { stellar.sdk.Error }
+
+      fn names(long: Bytes33, short: Bytes4, usual: stellar.sdk.Bytes32) -> Bytes4
+    }
+
+    """
+}
+
+test "what is no contract is refused" {
+  let wrong: [([u8], str); 3] = [
+    (b"", "this is no WebAssembly file"),
+    (b"\0asm\x02\0\0\0", "this is no WebAssembly file"),
+    (b"\0asm\x01\0\0\0", "the file exports no function with the name `contract`"),
+  ]
+  for (bytes, why) in wrong {
+    let told = try { "${finish(bytes, [])?.contract.len()}" } catch { e => e.reason }
+    assert told == why
+  }
+}

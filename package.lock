@@ -1,0 +1,130 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "html"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:7b44134901587554e30a2448af4589fe8e8bf7d1c7ee732c5e4f19dc48d4404c"
+      path: "pkg/html"
+    }
+    LockedDep {
+      name: "http"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:f5ffc6d8b65db77945d09d02f06f6831aa0c194062d2b468979c3ae94b0bf827"
+      path: "pkg/http"
+      deps: ["html", "schedule", "tls", "tls.io"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "schedule"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:f100f2c5ecd7f5d72a682e2fef1eb601c3da48ea545c9463973704b392633b54"
+      path: "pkg/schedule"
+      caps: [.Clock]
+    }
+    LockedDep {
+      name: "stellar.apply"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:ad18508c3bec578aa21c368049d8862af1de9cc3c92cf1310c4e2909ab5b50f9"
+      path: "apply"
+      deps: ["stellar.buckets", "stellar.state", "stellar.strkey", "stellar.tx", "stellar.xdr"]
+    }
+    LockedDep {
+      name: "stellar.buckets"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:2b7c8041b77f93a1cbe76ecc9dbde761cc0f16c737ca013a1782ada417667c9c"
+      path: "buckets"
+      deps: ["stellar.xdr"]
+    }
+    LockedDep {
+      name: "stellar.host"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:c7ceff77dc01bff473a670c44094b6563a2a207b3d544a4a01294384e1d70e58"
+      path: "host"
+      deps: ["stellar.apply", "stellar.xdr"]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "stellar.state"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:d03799f97d4d1ee6923cef7edcca6e31f4ba4cd7b63d29eac9297add358c62b3"
+      path: "state"
+      deps: ["stellar.xdr"]
+    }
+    LockedDep {
+      name: "stellar.strkey"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:f0f30f37dd2de99370469a8441146a66369f3949018d1d766546e24dcd5a60dd"
+      path: "strkey"
+    }
+    LockedDep {
+      name: "stellar.tx"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:898b566b3bb61da4bcba0e5aa5c89632ac1909dc91b647559c5b157fa9208a3a"
+      path: "tx"
+      deps: ["stellar.strkey", "stellar.xdr"]
+    }
+    LockedDep {
+      name: "stellar.values"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:3eb289fc5d2e8c416eab82bda0a13fe0e6dbd99247e1f5a52dfaf2d4b26c02c4"
+      path: "values"
+      deps: ["stellar.strkey", "stellar.xdr"]
+    }
+    LockedDep {
+      name: "stellar.xdr"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "da7d3e3c53d2005783ac7eb191ca79a99e8ab077"
+      hash: "blake3:c95215ce8a1e2b93581fb1eca11c4fe38a896f15db2f38dab6873e7c66b0e3ed"
+      path: "xdr"
+    }
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:e819c8b5ba13c7f8092233cdf04727fa7374ea8a5cf4ad6a2a654943867ce2b1"
+      path: "pkg/tls"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "tls.io"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:4e404bf6519c07ed4a0746f857b697c0511b27ac3f58b47780401f0741fff9e1"
+      path: "pkg/tls/io"
+      deps: ["tls"]
+      caps: [.Fs, .Net]
+    }
+  ]
+}

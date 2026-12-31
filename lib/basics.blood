@@ -1,0 +1,168 @@
+namespace stellar.sdk
+
+// how much of a number fits into a small value
+const SMALL_BITS: u64 = 56
+
+impl Value for () {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { Val.void() }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { v.expect(VOID) }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_void() }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.Void) }
+}
+
+impl Value for bool {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { Val { bits: if x { TRUE } else { FALSE } } }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.bits > TRUE { wrong_type() }
+    v.bits == TRUE
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.bits <= TRUE }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.Bool) }
+}
+
+impl Value for u32 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { Val { bits: small_u32(x) } }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(SMALL_U32)
+    v.high()
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == SMALL_U32 }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.U32) }
+}
+
+impl Value for i32 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    Val { bits: (x.cast_unsigned().to_u64() << 32) | SMALL_I32 }
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    v.expect(SMALL_I32)
+    v.high().cast_signed()
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == SMALL_I32 }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.I32) }
+}
+
+impl Value for u64 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { unsigned_val(x, SMALL_U64, .NewU64, ask) }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { unsigned(v, SMALL_U64, LARGE_U64, .U64, ask) }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_U64, LARGE_U64) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.U64) }
+}
+
+impl Value for i64 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let bits = x.cast_unsigned()
+    if fits(x) { Val { bits: (bits << 8) | SMALL_I64 } } else { Val { bits: ask(.NewI64, bits, 0) } }
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() == SMALL_I64 { return v.bits.cast_signed() >> 8 }
+    v.expect(LARGE_I64)
+    ask(.I64, v.bits, 0).cast_signed()
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_I64, LARGE_I64) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.I64) }
+}
+
+/// A moment, in seconds since the start of 1970.
+@derive(Copy, Eq, Ord)
+pub struct Timepoint { pub seconds: u64 }
+
+impl Value for Timepoint {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    unsigned_val(x.seconds, SMALL_TIMEPOINT, .NewTimepoint, ask)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    Timepoint { seconds: unsigned(v, SMALL_TIMEPOINT, LARGE_TIMEPOINT, .Timepoint, ask) }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_TIMEPOINT, LARGE_TIMEPOINT) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.Timepoint) }
+}
+
+/// A length of time.
+@derive(Copy, Eq, Ord)
+pub struct Duration { pub seconds: u64 }
+
+impl Value for Duration {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    unsigned_val(x.seconds, SMALL_DURATION, .NewDuration, ask)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    Duration { seconds: unsigned(v, SMALL_DURATION, LARGE_DURATION, .Duration, ask) }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_DURATION, LARGE_DURATION) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.Duration) }
+}
+
+impl Value for U128 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    if x.high == 0 && x.low >> SMALL_BITS == 0 { return Val { bits: (x.low << 8) | SMALL_U128 } }
+    Val { bits: ask(.NewU128, x.high, x.low) }
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() == SMALL_U128 { return u128(v.bits >> 8) }
+    v.expect(LARGE_U128)
+    U128 { high: ask(.U128High, v.bits, 0), low: ask(.U128Low, v.bits, 0) }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_U128, LARGE_U128) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.U128) }
+}
+
+impl Value for I128 {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let low = x.low.cast_signed()
+    if x.high == low >> 63 && fits(low) { return Val { bits: (x.low << 8) | SMALL_I128 } }
+    Val { bits: ask(.NewI128, x.high.cast_unsigned(), x.low) }
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.kind() == SMALL_I128 { return i128(v.bits.cast_signed() >> 8) }
+    v.expect(LARGE_I128)
+    I128 { high: ask(.I128High, v.bits, 0).cast_signed(), low: ask(.I128Low, v.bits, 0) }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_either(SMALL_I128, LARGE_I128) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.I128) }
+}
+
+impl<T: Value> Value for Option<T> {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { if x is .Some(v) { v.to_val(ask, fill) } else { Val.void() } }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    if v.is_void() { .None } else { .Some(Value.from_val<T>(v, ask, fill)) }
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.is_void() || Value.fits<T>(v, ask) }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) {
+    s.option()
+    Value.describe<T>(mut s)
+  }
+}
+
+/// A list with `words` as its items.
+pub fn list(mut words: [u64], fill: (Fill, [u8], mut [u64]) -> u64) -> Val { Val { bits: fill(.NewVec, "", mut words) } }
+
+/// The items of a list, which must be as many as there are words.
+pub fn items(v: Val, mut words: [u64], fill: (Fill, [u8], mut [u64]) -> u64) {
+  v.expect(LARGE_VEC)
+  words[0] = v.bits
+  let _ = fill(.Vec, "", mut words)
+}
+
+fn fits(x: i64) -> bool { (x << 8) >> 8 == x }
+
+fn unsigned_val(x: u64, small: u64, new: Ask, ask: (Ask, u64, u64) -> u64) -> Val {
+  if x >> SMALL_BITS == 0 { Val { bits: (x << 8) | small } } else { Val { bits: ask(new, x, 0) } }
+}
+
+fn unsigned(v: Val, small: u64, large: u64, old: Ask, ask: (Ask, u64, u64) -> u64) -> u64 {
+  if v.kind() == small { return v.bits >> 8 }
+  v.expect(large)
+  ask(old, v.bits, 0)
+}

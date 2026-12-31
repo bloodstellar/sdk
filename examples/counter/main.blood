@@ -1,0 +1,32 @@
+namespace counter
+
+/// Counts how often it was called.
+@derive(stellar.sdk.Contract)
+pub service Counter {
+  /// Adds one, and says how many there are by now.
+  fn increment() -> u32
+
+  /// How many there are.
+  fn count() -> u32
+}
+
+const COUNT: stellar.sdk.Item<u32> = stellar.sdk.Item.instance("COUNT")
+
+pub layer Counter.Live: Counter needs { stellar.sdk.Env, stellar.sdk.Storage } {
+  fn increment() -> u32 {
+    let count = (COUNT.get() ?? 0) + 1
+    COUNT.put(count)
+    count
+  }
+
+  fn count() -> u32 { COUNT.get() ?? 0 }
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Counter.Live } { Counter.call(op, args) }
+}

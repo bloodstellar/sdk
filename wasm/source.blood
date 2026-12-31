@@ -1,0 +1,227 @@
+namespace stellar.wasm
+
+/// The types that a contract describes, the names of those that it only mentions, and the lengths
+/// of bytes for which `stellar` has no type.
+struct Known { types: Vec<stellar.xdr.ScSpecEntry>, others: Vec<str>, sizes: Vec<u32> }
+
+/// The contract as Blood would declare it, with which other contracts can call it. `name` is
+/// for the service, unless one of its types has that name.
+pub fn Interface.source(i: Interface, name: str) -> str {
+  let out = ""
+  // a few contracts describe a type twice
+  let types: Vec<stellar.xdr.ScSpecEntry> = []
+  let used: Vec<str> = []
+  for t in i.types {
+    if used.contains(type_name(t)) { continue }
+    used.push(type_name(t))
+    types.push(t.clone())
+  }
+  let known = Known { types: types.clone(), others: [], sizes: [] }
+  for t in types { put_type(mut out, t, mut known) }
+  for event in i.events { put_event(mut out, event, unused(mut used, lossy(event.name), "Event"), mut known) }
+  if i.functions.is_empty() {
+    out.push("// The contract does not say what its functions take and give: ${std.text.join(i.exports, ", ")}\n")
+    return out
+  }
+  out.push("@derive(stellar.sdk.Contract)\npub service ${word(unused(mut used, name, "Contract"))} {\n")
+  for k in 0..i.functions.len() {
+    let f = i.functions[k]
+    if k > 0 { out.push("\n") }
+    put_doc(mut out, "  ", f.doc)
+    let known_as = lossy(f.name)
+    let called = if known_as == "__constructor" { "constructor" } else if known_as == "__check_auth" { "check_auth" } else { known_as }
+    let params = std.text.join(["${word(lossy(p.name))}: ${type_of(p.type_, mut known)}" for p in f.inputs], ", ")
+    out.push("  fn ${word(called)}($params)")
+    if !f.outputs.is_empty() {
+      if f.outputs[0] is .Result(r) {
+        let result = r.get()
+        if !(result.ok_type is .Void) { out.push(" -> ${type_of(result.ok_type, mut known)}") }
+        out.push(" fails { ${error_of(result.error_type, types)} }")
+      } else if !(f.outputs[0] is .Void) {
+        out.push(" -> ${type_of(f.outputs[0], mut known)}")
+      }
+    }
+    out.push("\n")
+  }
+  out.push("}\n")
+  let first = if known.others.is_empty() { "" } else { "// The contract does not say what these are, so they can be any value: ${std.text.join(known.others, ", ")}\n\n" }
+  known.sizes.sort()
+  for n in known.sizes { first.push("@derive(stellar.sdk.Value, Copy)\n@stellar.sdk.Value(bytes: $n)\npub struct Bytes$n { pub bytes: stellar.sdk.Bytes }\n\n") }
+  "$first$out"
+}
+
+fn type_name(entry: stellar.xdr.ScSpecEntry) -> str {
+  match entry {
+    .UdtStructV0(s) => lossy(s.name),
+    .UdtUnionV0(u) => lossy(u.name),
+    .UdtEnumV0(e) => lossy(e.name),
+    .UdtErrorEnumV0(e) => lossy(e.name),
+    _ => "",
+  }
+}
+
+// `name`, or something close to it if that is taken
+fn unused(mut used: Vec<str>, name: str, kind: str) -> str {
+  let free = name.clone()
+  let count: u64 = 1
+  while used.contains(free) {
+    free = if count == 1 { "$name$kind" } else { "$name$kind$count" }
+    count += 1
+  }
+  used.push(free.clone())
+  free
+}
+
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+// the words that Blood keeps for itself
+const KEYWORDS: [str; 26] = [
+  "break", "const", "continue", "else", "ensures", "enum", "false", "fn", "for", "if", "let", "loop", "match", "move", "mut",
+  "namespace", "priv", "recur", "region", "requires", "return", "self", "struct", "test", "true", "while",
+]
+
+fn word(name: str) -> str { if KEYWORDS.any({ k => k == name }) { "r#$name" } else { name.clone() } }
+
+fn put_doc(mut out: str, indent: str, doc: Vec<u8>) {
+  if doc.is_empty() { return }
+  for line in lossy(doc).split("\n") { out.push(if line.is_empty() { "$indent///\n" } else { "$indent/// $line\n" }) }
+}
+
+// the types that `stellar` has for what contracts are asked and what they tell
+const SHARED: [str; 8] = [
+  "Context", "ContractContext", "CreateContractHostFnContext", "CreateContractWithConstructorHostFnContext", "ContractExecutable",
+  "ContractExecutableRef", "InvokerContractAuthEntry", "SubContractInvocation",
+]
+
+fn error_of(t: stellar.xdr.ScSpecTypeDef, types: Vec<stellar.xdr.ScSpecEntry>) -> str {
+  if t is .Udt(named) { for entry in types { if entry is .UdtErrorEnumV0(e) && e.name == named.name { return word(lossy(e.name)) } } }
+  "stellar.sdk.Error"
+}
+
+fn type_of(t: stellar.xdr.ScSpecTypeDef, mut known: Known) -> str {
+  match t {
+    .Val => "stellar.sdk.Val",
+    .Bool => "bool",
+    .Void => "()",
+    // one of the host's, or a number
+    .SError => "stellar.sdk.Val",
+    .U32 => "u32",
+    .I32 => "i32",
+    .U64 => "u64",
+    .I64 => "i64",
+    .Timepoint => "stellar.sdk.Timepoint",
+    .Duration => "stellar.sdk.Duration",
+    .U128 => "stellar.sdk.U128",
+    .I128 => "stellar.sdk.I128",
+    .U256 => "stellar.sdk.U256",
+    .I256 => "stellar.sdk.I256",
+    .Bytes => "stellar.sdk.Bytes",
+    .String => "stellar.sdk.String",
+    .Symbol => "stellar.sdk.Symbol",
+    .Address => "stellar.sdk.Address",
+    .MuxedAddress => "stellar.sdk.MuxedAddress",
+    .Option(o) => "Option<${type_of(o.get().value_type, mut known)}>",
+    .Result(r) => type_of(r.get().ok_type, mut known),
+    .Vec(v) => "stellar.sdk.Vec<${type_of(v.get().element_type, mut known)}>",
+    .Map(m) => "stellar.sdk.Map<${type_of(m.get().key_type, mut known)}, ${type_of(m.get().value_type, mut known)}>",
+    .Tuple(several) => list_of(several.value_types, mut known),
+    .BytesN(b) => {
+      if SIZES.any({ n => n == b.n }) { return "stellar.sdk.Bytes${b.n}" }
+      if !known.sizes.contains(b.n) { known.sizes.push(b.n) }
+      "Bytes${b.n}"
+    },
+    .Udt(named) => {
+      let name = lossy(named.name)
+      for entry in known.types.clone() {
+        if type_name(entry) != name { continue }
+        return if entry is .UdtStructV0(s) && is_numbered(s) { list_of([f.type_.clone() for f in s.fields], mut known) } else { word(name) }
+      }
+      if SHARED.any({ shared => shared == name }) { return "stellar.sdk.$name" }
+      if !known.others.contains(name) { known.others.push(name) }
+      "stellar.sdk.Val"
+    },
+  }
+}
+
+// a struct whose fields have numbers for names is a list
+fn is_numbered(s: stellar.xdr.ScSpecUdtStructV0) -> bool { !s.fields.is_empty() && s.fields[0].name == b"0" }
+
+fn list_of(items: Vec<stellar.xdr.ScSpecTypeDef>, mut known: Known) -> str {
+  if items.is_empty() { return "()" }
+  let names = std.text.join([type_of(item, mut known) for item in items], ", ")
+  if items.len() == 1 { "stellar.sdk.Vec<$names>" } else { "($names)" }
+}
+
+// the lengths that `stellar` has a type for
+const SIZES: [u32; 7] = [32, 48, 64, 65, 96, 128, 192]
+
+fn put_type(mut out: str, entry: stellar.xdr.ScSpecEntry, mut known: Known) {
+  match entry {
+    .UdtStructV0(s) => {
+      if is_numbered(s) { return }
+      put_doc(mut out, "", s.doc)
+      out.push("@derive(stellar.sdk.Value)\npub struct ${word(lossy(s.name))} {\n")
+      for f in s.fields {
+        put_doc(mut out, "  ", f.doc)
+        out.push("  pub ${word(lossy(f.name))}: ${type_of(f.type_, mut known)}\n")
+      }
+      out.push("}\n\n")
+    },
+    .UdtUnionV0(u) => {
+      put_doc(mut out, "", u.doc)
+      out.push("@derive(stellar.sdk.Value)\npub enum ${word(lossy(u.name))} {\n")
+      for case in u.cases {
+        match case {
+          .VoidV0(c) => {
+            put_doc(mut out, "  ", c.doc)
+            out.push("  ${word(lossy(c.name))}\n")
+          },
+          .TupleV0(c) => {
+            put_doc(mut out, "  ", c.doc)
+            out.push("  ${word(lossy(c.name))}(${std.text.join([type_of(t, mut known) for t in c.type_], ", ")})\n")
+          },
+        }
+      }
+      out.push("}\n\n")
+    },
+    .UdtEnumV0(e) => {
+      put_doc(mut out, "", e.doc)
+      out.push("@derive(stellar.sdk.Value)\n@stellar.sdk.Value(numbered: true)\npub enum ${word(lossy(e.name))} {\n")
+      put_cases(mut out, "Value", [(c.doc.clone(), c.name.clone(), c.value) for c in e.cases], 0)
+    },
+    .UdtErrorEnumV0(e) => {
+      put_doc(mut out, "", e.doc)
+      out.push("@derive(stellar.sdk.Failure)\npub enum ${word(lossy(e.name))} {\n")
+      put_cases(mut out, "Failure", [(c.doc.clone(), c.name.clone(), c.value) for c in e.cases], 1)
+    },
+    _ => {},
+  }
+}
+
+// a case says its number only where it is not the next one
+fn put_cases(mut out: str, attribute: str, cases: Vec<(Vec<u8>, Vec<u8>, u32)>, first: u32) {
+  let next = first
+  for case in cases {
+    put_doc(mut out, "  ", case.0)
+    out.push(if case.2 == next { "  ${word(lossy(case.1))}\n" } else { "  @stellar.sdk.$attribute(code: ${case.2}) ${word(lossy(case.1))}\n" })
+    next = case.2.wrapping_add(1)
+  }
+  out.push("}\n\n")
+}
+
+fn put_event(mut out: str, e: stellar.xdr.ScSpecEventV0, name: str, mut known: Known) {
+  put_doc(mut out, "", e.doc)
+  let form = match e.data_format {
+    .Map => "map",
+    .Vec => "list",
+    .SingleValue => "value",
+  }
+  let first = std.text.join([lossy(topic) for topic in e.prefix_topics], " ")
+  out.push("@derive(stellar.sdk.Event)\n@stellar.sdk.Event(topics: \"$first\", data: \"$form\")\npub struct ${word(name)} {\n")
+  for p in e.params {
+    put_doc(mut out, "  ", p.doc)
+    let mark = if p.location == .TopicList { "@stellar.sdk.Event(topic: true) " } else { "" }
+    out.push("  ${mark}pub ${word(lossy(p.name))}: ${type_of(p.type_, mut known)}\n")
+  }
+  out.push("}\n\n")
+}

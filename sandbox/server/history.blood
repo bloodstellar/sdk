@@ -1,0 +1,277 @@
+namespace stellar.sandbox.server
+
+// how many things a page has, unless someone wants more, and the most that it can have
+const FEW_TRANSACTIONS: u64 = 50
+const MOST_TRANSACTIONS: u64 = 200
+const FEW_EVENTS: u64 = 100
+const MOST_EVENTS: u64 = 10_000
+
+// the filters of a question, and the contracts or topics of a filter
+const MOST_CHOICES: u64 = 5
+const MOST_SEGMENTS: u64 = 4
+
+/// Where something is in the history: the numbers of its ledger, its transaction and its
+/// operation in one number.
+fn position(ledger: u32, transaction: u32, operation: u32) -> u64 {
+  ledger.to_u64() << 32 | transaction.to_u64() << 12 | operation.to_u64()
+}
+
+// events behind an operation, or behind all transactions, are at these
+const LAST_TRANSACTION: u32 = 0xFFFFF
+const LAST_OPERATION: u32 = 0xFFF
+
+fn Desk.transaction(d: Desk, params: std.json.Value) -> str fails { Refused, stellar.xdr.Error } {
+  let text = text_in(params, "hash")? ?? ""
+  let raw = std.enc.hex_decode_vec(text) ?? fail senseless("this is no hash: `$text`")
+  if raw.len() != 32 { fail senseless("a hash has 64 digits, and this has ${text.len()}") }
+  let hash: [u8; 32] = [0; 32]
+  hash.copy_from(raw)
+  let named = "\"txHash\":\"$text\""
+  let .Some(at) = d.find(hash) else {
+    return "${d.window()},\"status\":\"NOT_FOUND\",$named,\"applicationOrder\":0,\"feeBump\":false,\"events\":{},\"ledger\":0,\"createdAt\":\"0\""
+  }
+  let done = d.done[at]
+  "${d.window()},${done.status()},$named,${done.about()?},\"createdAt\":\"${done.closed.time}\""
+}
+
+fn Done.status(done: Done) -> str {
+  let is_fine = done.result.result is .TxSuccess(_) || done.result.result is .TxFeeBumpInnerSuccess(_)
+  "\"status\":\"${if is_fine { "SUCCESS" } else { "FAILED" }}\""
+}
+
+fn Done.about(done: Done) -> str fails { stellar.xdr.Error } {
+  let papers = done.papers("envelopeXdr", "resultXdr", "resultMetaXdr")?
+  let is_bump = done.envelope is .TxFeeBump(_)
+  let reports: Vec<stellar.xdr.DiagnosticEvent> = match done.meta {
+    .V4(m) => m.diagnostic_events.clone(),
+    .V3(m) => if m.soroban_meta is .Some(about) { about.diagnostic_events.clone() } else { [] },
+    _ => [],
+  }
+  let seen = if reports.is_empty() { "" } else { "\"diagnosticEventsXdr\":${list(all_shown(reports)?)}," }
+  let kinds: Vec<str> = []
+  if done.meta is .V4(m) && !m.events.is_empty() {
+    let fees = ["\"${base64({ mut out => stellar.xdr.TransactionEvent.write(event, mut out)? })?}\"" for event in m.events]
+    kinds.push("\"transactionEventsXdr\":${list(fees)}")
+  }
+  let operations = done.said()
+  if !operations.is_empty() {
+    let all: Vec<str> = []
+    for events in operations {
+      all.push(list(["\"${base64({ mut out => stellar.xdr.ContractEvent.write(event, mut out)? })?}\"" for event in events]))
+    }
+    kinds.push("\"contractEventsXdr\":${list(all)}")
+  }
+  "\"applicationOrder\":1,\"feeBump\":$is_bump,$papers,$seen\"events\":{${std.text.join(kinds, ",")}},\"ledger\":${done.closed.ledger}"
+}
+
+/// What contracts said in each of the operations.
+fn Done.said(done: Done) -> Vec<Vec<stellar.xdr.ContractEvent>> {
+  match done.meta {
+    .V4(m) => [op.events.clone() for op in m.operations],
+    .V3(m) => if m.soroban_meta is .Some(about) { [about.events.clone()] } else { [] },
+    _ => [],
+  }
+}
+
+/// Where a page begins, and how much it can have.
+struct Page { start: Option<u32>, cursor: Option<str>, limit: u64 }
+
+fn Desk.page(d: Desk, params: std.json.Value, few: u64, most: u64) -> Page fails { Refused } {
+  let asked = params.get("pagination") ?? .Null
+  let cursor = text_in(asked, "cursor")?
+  let limit = number_in(asked, "limit")? ?? few
+  if limit == 0 || limit > most { fail senseless("`limit` has to be from 1 to $most") }
+  let start = number_in(params, "startLedger")? ?? 0
+  if cursor is .Some(_) {
+    if start != 0 { fail senseless("`startLedger` and `cursor` cannot both be there") }
+    return Page { start: .None, cursor, limit }
+  }
+  let (oldest, latest) = (d.oldest.ledger, d.s.sequence())
+  if start < oldest.to_u64() || start > latest.to_u64() {
+    fail Refused { code: NO_QUESTION, why: "startLedger must be within the ledger range: $oldest - $latest" }
+  }
+  Page { start: .Some(start.to_u32()), cursor: .None, limit }
+}
+
+fn Desk.transactions(d: Desk, params: std.json.Value) -> str fails { Refused, stellar.xdr.Error } {
+  let page = d.page(params, FEW_TRANSACTIONS, MOST_TRANSACTIONS)?
+  // everything at this place or before it has been seen
+  let last = if page.start is .Some(ledger) { position(ledger, 0, 0) } else {
+    std.text.parse_u64(page.cursor ?? "") ?? fail senseless("the cursor is no place in the history")
+  }
+  let found: Vec<str> = []
+  for done in d.done {
+    let place = position(done.closed.ledger, 1, 1)
+    if place <= last { continue }
+    if found.len() == page.limit { break }
+    let named = "\"txHash\":\"${std.enc.hex_str(done.hash)}\""
+    found.push("{${done.status()},$named,${done.about()?},\"createdAt\":${done.closed.time}}")
+    last = place
+  }
+  if found.len() < page.limit { last = std.num.max(last, position(d.s.sequence(), 0, 1)) }
+  let (oldest, latest) = (d.oldest, Moment { ledger: d.s.sequence(), time: d.s.time() })
+  "\"transactions\":${list(found)},\"latestLedger\":${latest.ledger},\"latestLedgerCloseTimestamp\":${latest.time},\"oldestLedger\":${oldest.ledger},\"oldestLedgerCloseTimestamp\":${oldest.time},\"cursor\":\"$last\""
+}
+
+/// Where an event is: at which position, and the how manieth it is there.
+@derive(Copy)
+struct Place { position: u64, number: u64 }
+
+fn Place.show(p: Place) -> str { "${digits(p.position, 19)}-${digits(p.number, 10)}" }
+
+fn digits(n: u64, width: u64) -> str {
+  let text = "$n"
+  let out = ""
+  for _ in text.len()..width { out.push("0") }
+  out.push(text)
+  out
+}
+
+fn Place.read(text: str) -> Option<Place> {
+  let parts = std.text.split_once(text, "-") ?? return .None
+  let position = std.text.parse_u64(parts.before) ?? return .None
+  let number = std.text.parse_u64(parts.after) ?? return .None
+  .Some(Place { position, number })
+}
+
+fn Place.is_after(p: Place, other: Place) -> bool { p.position > other.position || p.position == other.position && p.number > other.number }
+
+/// The events of a transaction with their places, in their order.
+fn Done.placed(done: Done) -> Vec<(Place, stellar.xdr.ContractEvent)> {
+  let ledger = done.closed.ledger
+  let (before, after) = (Vec.new<stellar.xdr.ContractEvent>(), Vec.new<stellar.xdr.ContractEvent>())
+  if done.meta is .V4(m) {
+    for e in m.events { if e.stage == .BeforeAllTxs { before.push(e.event.clone()) } else { after.push(e.event.clone()) } }
+  }
+  let out: Vec<(Place, stellar.xdr.ContractEvent)> = []
+  place(position(ledger, 0, 0), before, mut out)
+  let operations = done.said()
+  for i in 0..operations.len() { place(position(ledger, 1, i.to_u32()), operations[i], mut out) }
+  place(position(ledger, LAST_TRANSACTION, 0), after, mut out)
+  out
+}
+
+fn place(position: u64, events: Vec<stellar.xdr.ContractEvent>, mut out: Vec<(Place, stellar.xdr.ContractEvent)>) {
+  for i in 0..events.len() { out.push((Place { position, number: i }, events[i].clone())) }
+}
+
+/// Which events someone wants. An empty list allows everything.
+struct Filter {
+  kind: Option<stellar.xdr.ContractEventType>
+  contracts: Vec<[u8; 32]>
+  topics: Vec<Topics>
+}
+
+/// What each topic has to be, in its wire form. Nothing stands for any topic.
+struct Topics {
+  segments: Vec<Option<Vec<u8>>>
+  // if more topics may follow
+  is_open: bool
+}
+
+fn read_filters(params: std.json.Value) -> Vec<Filter> fails { Refused } {
+  let filters: Vec<Filter> = []
+  for object in items_of(params, "filters")? {
+    let filter = Filter { kind: .None, contracts: [], topics: [] }
+    match text_in(object, "type")? ?? "" {
+      "" => {},
+      "contract" => filter.kind = .Some(.Contract),
+      "system" => filter.kind = .Some(.System),
+      other => fail senseless("the type of an event is `contract` or `system`, not `$other`"),
+    }
+    for item in items_of(object, "contractIds")? {
+      let text = item.as_str() ?? ""
+      let .Some(.Contract(id)) = stellar.values.read_address(text) else { fail senseless("this is no contract: `$text`") }
+      filter.contracts.push(id)
+    }
+    for item in items_of(object, "topics")? { filter.topics.push(Topics.read(item)?) }
+    filters.push(filter)
+  }
+  filters
+}
+
+fn items_of(object: std.json.Value, name: str) -> Vec<std.json.Value> fails { Refused } {
+  let found = object.get(name) ?? .Null
+  if found.is_null() { return [] }
+  if !(found is .List { .. }) { fail senseless("`$name` has to be a list") }
+  if found.len() > MOST_CHOICES { fail senseless("`$name` can have $MOST_CHOICES items at most") }
+  [found.at(i) ?? .Null for i in 0..found.len()]
+}
+
+fn Topics.read(item: std.json.Value) -> Topics fails { Refused } {
+  if !(item is .List { .. }) || item.len() == 0 { fail senseless("the topics of a filter have to be a list of lists") }
+  let topics = Topics { segments: [], is_open: false }
+  for i in 0..item.len() {
+    let text = (item.at(i) ?? .Null).as_str() ?? fail senseless("a topic has to be a text")
+    if topics.is_open { fail senseless("`**` can only be the last of the topics") }
+    match text {
+      "**" => topics.is_open = true,
+      "*" => topics.segments.push(.None),
+      _ => topics.segments.push(.Some(bytes_of(text)?)),
+    }
+  }
+  if topics.segments.len() > MOST_SEGMENTS { fail senseless("an event has $MOST_SEGMENTS topics at most") }
+  topics
+}
+
+fn Filter.allows(f: Filter, event: stellar.xdr.ContractEvent, topics: Vec<Vec<u8>>) -> bool {
+  if f.kind is .Some(kind) && kind != event.type_ { return false }
+  if !f.contracts.is_empty() && !(event.contract_id is .Some(id) && f.contracts.any({ c => c == id })) { return false }
+  f.topics.is_empty() || f.topics.any({ t => t.allow(topics) })
+}
+
+fn Topics.allow(t: Topics, topics: Vec<Vec<u8>>) -> bool {
+  let count = t.segments.len()
+  if topics.len() < count || topics.len() > count && !t.is_open { return false }
+  for i in 0..count { if t.segments[i] is .Some(wanted) && wanted != topics[i] { return false } }
+  true
+}
+
+fn Desk.events(d: Desk, params: std.json.Value) -> str fails { Refused, stellar.xdr.Error } {
+  let filters = read_filters(params)?
+  let end = number_in(params, "endLedger")? ?? 0
+  let page = d.page(params, FEW_EVENTS, MOST_EVENTS)?
+  let from: Option<Place> = if page.cursor is .Some(text) {
+    if end != 0 { fail senseless("`endLedger` and `cursor` cannot both be there") }
+    .Some(Place.read(text) ?? fail senseless("the cursor is no place in the history"))
+  } else { .None }
+  let start = page.start ?? 0
+  let latest = d.s.sequence()
+  let last = if end == 0 || end > latest.to_u64() { latest } else { end.to_u32() - 1 }
+  let found: Vec<str> = []
+  let cursor = Place { position: position(last, LAST_TRANSACTION, LAST_OPERATION), number: std.u32.MAX.to_u64() }
+  for done in d.done {
+    if done.closed.ledger < start || done.closed.ledger > last { continue }
+    for (place, event) in done.placed() {
+      if found.len() == page.limit { break }
+      if from is .Some(seen) && !place.is_after(seen) { continue }
+      let .V0(body) = event.body
+      let topics: Vec<Vec<u8>> = []
+      for topic in body.topics {
+        let raw: Vec<u8> = []
+        stellar.xdr.ScVal.write(topic, mut raw)?
+        topics.push(raw)
+      }
+      if !filters.is_empty() && !filters.any({ f => f.allows(event, topics) }) { continue }
+      found.push(done.show_event(place, event, topics)?)
+      if found.len() == page.limit { cursor = place }
+    }
+  }
+  "\"events\":${list(found)},\"cursor\":\"${cursor.show()}\",${d.window()}"
+}
+
+fn Done.show_event(done: Done, place: Place, event: stellar.xdr.ContractEvent, topics: Vec<Vec<u8>>) -> str fails { stellar.xdr.Error } {
+  let .V0(body) = event.body
+  let kind = match event.type_ {
+    .System => "system",
+    .Contract => "contract",
+    .Diagnostic => "diagnostic",
+  }
+  let time = std.time.format_rfc3339(std.time.Timestamp { ns: done.closed.time.to_i64() * 1_000_000_000 })
+  let contract = if event.contract_id is .Some(id) { stellar.values.show_address(.Contract(id)) } else { "" }
+  let where = "\"operationIndex\":${place.position & 0xFFF},\"transactionIndex\":${place.position >> 12 & 0xFFFFF},\"txHash\":\"${std.enc.hex_str(done.hash)}\""
+  let shown = ["\"${std.enc.base64_str(topic, .Standard)}\"" for topic in topics]
+  let named = if shown.is_empty() { "" } else { "\"topic\":${list(shown)}," }
+  let value = base64({ mut out => stellar.xdr.ScVal.write(body.data, mut out)? })?
+  "{\"type\":\"$kind\",\"ledger\":${done.closed.ledger},\"ledgerClosedAt\":\"$time\",\"contractId\":\"$contract\",\"id\":\"${place.show()}\",$where,$named\"value\":\"$value\"}"
+}

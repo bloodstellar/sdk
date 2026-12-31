@@ -1,0 +1,64 @@
+namespace proof
+
+// where contracts are built
+const FOLDER: str = "out/contracts"
+
+test "the counter counts in every version" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+    let wasm = stellar.build.build("counter", FOLDER)?
+    let someone = stellar.sandbox.person("someone")
+    for version in 20..=stellar.apply.NEWEST {
+      let s = stellar.sandbox.Sandbox.new(version)?
+      s.fund(someone)?
+      let counter = s.deploy(someone, wasm, [])?
+      assert stellar.values.show(s.call(someone, counter, "count", [], [])?.value) == "0"
+      for n in 1..4 { assert stellar.values.show(s.call(someone, counter, "increment", [], [])?.value) == "$n" }
+      assert stellar.values.show(s.call(someone, counter, "count", [], [])?.value) == "3"
+    }
+  }
+}
+
+test "time goes by in steps of any length, and nothing gets cheaper" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+    let wasm = stellar.build.build("counter", FOLDER)?
+    let someone = stellar.sandbox.person("someone")
+    let s = stellar.sandbox.Sandbox.new(stellar.apply.NEWEST)?
+    s.fund(someone)?
+    let counter = s.deploy(someone, wasm, [])?
+    let _ = s.call(someone, counter, "increment", [], [])?
+    let usual = s.call(someone, counter, "increment", [], [])?.fee
+    let count: u64 = 2
+    for ledgers in [1u32, 20, 8_640, 17, 365 * 17_280, 2_300] {
+      let (from, at) = (s.sequence(), s.time())
+      s.wait(ledgers)?
+      assert s.sequence() == from + ledgers && s.time() == at + 5 * ledgers.to_u64()
+      let fee: i64 = 0
+      for _ in 0..70 {
+        let made = s.call(someone, counter, "increment", [], [])?
+        count += 1
+        assert stellar.values.show(made.value) == "$count"
+        fee = made.fee
+      }
+      assert fee == usual
+    }
+  }
+}
+
+test "the network counts in a contract what the library says" {
+  provide { stellar.testing.Local } {
+    let s = stellar.sandbox.Sandbox.new(stellar.apply.NEWEST)?
+    let anna = stellar.sandbox.person("anna")
+    s.fund(anna)?
+    for (name, _) in STARTS {
+      for wasm in [stellar.build.build(name, FOLDER)?, std.sys.Fs.read("proof/testdata/official/$name.wasm")?] {
+        let hash = s.upload(anna, wasm)?
+        let kept = s.ledger.read(.ContractCode(stellar.xdr.LedgerKeyContractCode { hash }))?
+        let theirs: Vec<u8> = []
+        if kept is .Some(entry) && entry.data is .ContractCode(code) && code.ext is .V1(details) { stellar.xdr.ContractCodeCostInputs.write(details.cost_inputs, mut theirs) }
+        let ours: Vec<u8> = []
+        stellar.xdr.ContractCodeCostInputs.write(stellar.wasm.count(wasm)?, mut ours)
+        assert ours == theirs
+      }
+    }
+  }
+}

@@ -1,0 +1,67 @@
+namespace stellar.client
+
+/// Something is wrong on the way to the network, or with what it was asked for.
+@derive(Show)
+pub struct Problem { pub text: str }
+
+/// A server that answers questions about a network.
+pub service Server {
+  /// Answers a question in JSON-RPC.
+  fn ask(question: str) -> str fails { Problem }
+
+  /// Gets a page of the web, such as that of a faucet.
+  fn get(url: str) -> str fails { Problem }
+}
+
+fn problem(text: str) -> Problem { Problem { text: text.clone() } }
+
+// asks for one thing, and gives what is under `result`
+fn ask(method: str, params: str) -> std.json.Value needs { Server } fails { Problem } {
+  let answer = Server.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}")?
+  let v = std.json.Value.parse(answer) catch { _ => fail problem("`$method`: the answer is no JSON") }
+  if field(v, "error") is .Some(why) { fail problem("`$method`: ${text_in(why, "message") ?? why.encode()}") }
+  field(v, "result") ?? fail problem("`$method`: the answer has no result")
+}
+
+// what is under a name, if there is something
+fn field(v: std.json.Value, name: str) -> Option<std.json.Value> {
+  let found = v.get(name) catch { std.NotFound {} => return .None }
+  if found.is_null() { .None } else { .Some(found) }
+}
+
+fn text_in(v: std.json.Value, name: str) -> Option<str> {
+  let .Some(found) = field(v, name) else { return .None }
+  found.as_str()
+}
+
+// a number, which some answers have as a text
+fn number_in(v: std.json.Value, name: str) -> Option<i64> {
+  let .Some(found) = field(v, name) else { return .None }
+  let text = match found {
+    .Number { value } => value.text.clone(),
+    .Str { value } => value.clone(),
+    _ => return .None,
+  }
+  .Some(std.text.parse_i64(text) ?? return .None)
+}
+
+fn bytes_in(v: std.json.Value, name: str) -> Option<Vec<u8>> {
+  let .Some(text) = text_in(v, name) else { return .None }
+  .Some(std.enc.base64_decode_vec(text, .Standard) ?? return .None)
+}
+
+fn all_bytes_in(v: std.json.Value, name: str) -> Vec<Vec<u8>> {
+  let .Some(list) = field(v, name) else { return [] }
+  let out: Vec<Vec<u8>> = []
+  for i in 0..list.len() {
+    let .Some(text) = (list.at(i) ?? .Null).as_str() else { continue }
+    out.push(std.enc.base64_decode_vec(text, .Standard) ?? continue)
+  }
+  out
+}
+
+fn base64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+fn unreadable(what: str) -> Problem { problem("the server sends $what in a form that nobody knows") }
+
+fn unwritable(why: stellar.xdr.Error) -> Problem { problem("something has no wire form: $why") }

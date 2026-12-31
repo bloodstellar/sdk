@@ -1,0 +1,156 @@
+namespace proof
+
+// what a call gave, and what it said
+fn told(value: stellar.xdr.ScVal, events: Vec<stellar.xdr.ContractEvent>) -> str {
+  let out = stellar.values.show(value)
+  for event in events {
+    let .V0(body) = event.body
+    for topic in body.topics { out.push(" ${stellar.values.show(topic)}") }
+    out.push(" ${stellar.values.show(body.data)}")
+  }
+  out
+}
+
+test "a program finds a network in the sandbox" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+    let wasm = stellar.build.build("token", FOLDER)?
+    let interface = stellar.wasm.read_interface(wasm)?
+    let anna = stellar.sandbox.person("anna")
+    let ben = stellar.sandbox.person("ben")
+    provide { std.sys.Clock.Fixed, stellar.sandbox.server.Server(stellar.apply.NEWEST) } {
+      let network = stellar.client.connect()?
+      assert network.version == stellar.apply.NEWEST
+      for person in [anna, ben] { network.fund(person.id())? }
+
+      let (a, b) = (stellar.values.show_address(anna.address()), stellar.values.show_address(ben.address()))
+      let token = network.deploy(anna, wasm, read_args(interface, "__constructor", "[\"$a\",7,\"A coin\",\"COIN\"]")?)?
+      assert network.code(token)? == .Some(wasm.clone())
+      let minted = network.call(anna, token, "mint", read_args(interface, "mint", "[\"$b\",1000]")?, [])?
+      assert told(minted.value, minted.events) == "null \"mint\" \"$b\" \"1000\""
+
+      // ben pays nothing for the transaction, but has to agree
+      let args = read_args(interface, "transfer", "[\"$b\",\"$a\",300]")?
+      let sent = network.call(anna, token, "transfer", args, [ben])?
+      assert told(sent.value, sent.events) == "null \"transfer\" \"$b\" \"$a\" {\"amount\":\"300\"}"
+      let paid = sent.transaction ?? stellar.client.Transaction { hash: [0; 32], ledger: 0, fee: 0 }
+      assert paid.fee > 0 && paid.ledger == network.latest()?
+      let alone = try { let _ = network.call(anna, token, "transfer", args, [])?; "" } catch {
+        stellar.client.Problem { text } => text,
+        stellar.client.Refusal { text, .. } => text,
+      }
+      assert alone == "$b has to agree to this call, and does not sign it"
+
+      let balance = network.look(token, "balance", read_args(interface, "balance", "[\"$b\"]")?)?
+      assert stellar.values.show(balance.value) == "\"700\""
+      assert balance.transaction is .None
+
+      let much = read_args(interface, "transfer", "[\"$b\",\"$a\",701]")?
+      let why = try { let _ = network.call(ben, token, "transfer", much, [])?; "" } catch {
+        stellar.client.Problem { text } => text,
+        stellar.client.Refusal { error, .. } => if error is .Some(e) { stellar.values.explain_as(e, interface.types) } else { "" },
+      }
+      assert why == "Error.NotEnough, error 2 of the contract: More than there is."
+    }
+  }
+}
+
+test "a program uses an asset, and finds the code that contracts share" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+    let (anna, ben) = (stellar.sandbox.person("anna"), stellar.sandbox.person("ben"))
+    let (a, b) = (stellar.values.show_address(anna.address()), stellar.values.show_address(ben.address()))
+    provide { std.sys.Clock.Fixed, stellar.sandbox.server.Server(stellar.apply.NEWEST) } {
+      let network = stellar.client.connect()?
+      for person in [anna, ben] { network.fund(person.id())? }
+
+      // the asset is there from the moment that someone asks for its contract
+      let asset = stellar.values.read_asset("COIN:$a") ?? stellar.xdr.Asset.Native
+      let coin = network.asset_address(asset)?
+      let missing = try { let _ = network.code(coin)?; "" } catch { why => why.text }
+      assert missing == "there is no such contract on this network, or it is archived"
+      let first = network.deploy_asset(anna, asset)?
+      assert stellar.values.show_address(first) == stellar.values.show_address(coin)
+      assert network.code(coin)? is .None
+      let about = stellar.wasm.asset()
+      let _ = network.call(ben, coin, "trust", read_args(about, "trust", "[\"$b\"]")?, [])?
+      let minted = network.call(anna, coin, "mint", read_args(about, "mint", "{\"to\":\"$b\",\"amount\":70}")?, [])?
+      assert told(minted.value, minted.events) == "null \"mint\" \"$b\" \"COIN:$a\" \"70\""
+      let balance = network.look(coin, "balance", read_args(about, "balance", "[\"$b\"]")?)?
+      assert stellar.values.show(balance.value) == "\"70\""
+      let again = try { let _ = network.deploy_asset(anna, asset)?; "" } catch {
+        stellar.client.Problem { text } => text,
+        stellar.client.Refusal { error, .. } => if error is .Some(e) { stellar.values.explain(e) } else { "" },
+      }
+      assert again == "the storage: it is there already"
+
+      // the tour offers the code of the counter, and a contract without code of its own follows it
+      let counter = stellar.build.build("counter", FOLDER)?
+      let hash = network.upload(anna, counter)?
+      let wasm = stellar.build.build("tour", FOLDER)?
+      let interface = stellar.wasm.read_interface(wasm)?
+      let tour = network.deploy(anna, wasm, [])?
+      let _ = network.call(anna, tour, "offer", read_args(interface, "offer", "[\"shared\",\"${std.enc.hex_str(hash)}\"]")?, [])?
+      let made = network.call(anna, tour, "make_following", read_args(interface, "make_following", "[\"shared\",\"${"07".repeat(32)}\",[]]")?, [])?
+      let .Address(follower) = made.value else { fail stellar.client.Problem { text: "the tour made nothing" } }
+      assert network.code(follower)? == .Some(counter.clone())
+      let counted = network.call(ben, follower, "increment", [], [])?
+      assert stellar.values.show(counted.value) == "1"
+
+      // what a contract writes for those who try it comes with the answer
+      let moment = network.look(tour, "moment", [])?
+      let lines: Vec<str> = [line.text.clone() for line in stellar.tx.logs(moment.seen)]
+      assert lines == ["someone asks for the moment", "the version is"]
+    }
+  }
+}
+
+/// How a server treats what it is sent, however well it answers everything else.
+@derive(Copy)
+enum Mood { Busy, Refusing, Forgetful, Garbled, Greedy }
+
+// stands between a program and a server that is well
+layer Troubled(mood: Mood): stellar.client.Server needs { stellar.client.Server, std.sys.Clock } {
+  fn ask(question: str) -> str fails { stellar.client.Problem } {
+    let answer = stellar.client.Server.ask(question)?
+    let is_sent = question.contains("\"sendTransaction\"")
+    match mood {
+      .Busy => if is_sent { "{\"result\":{\"status\":\"TRY_AGAIN_LATER\"}}" } else { later(question, answer) },
+      .Refusing => if is_sent { "{\"result\":{\"status\":\"ERROR\",\"errorResultXdr\":\"AAAAAAAAAGT////7AAAAAA==\"}}" } else { answer },
+      .Forgetful => if question.contains("\"getTransaction\"") { "{\"result\":{\"status\":\"NOT_FOUND\",\"latestLedger\":4000000000}}" } else { answer },
+      .Garbled => if is_sent { "<html>busy</html>" } else { answer },
+      .Greedy => answer.replace("\"minResourceFee\":\"", "\"minResourceFee\":\"9999"),
+    }
+  }
+
+  fn get(url: str) -> str fails { stellar.client.Problem } { stellar.client.Server.get(url)? }
+}
+
+// time goes by for those who ask for it often enough
+fn later(question: str, answer: str) -> str needs { std.sys.Clock } {
+  if question.contains("\"getLatestLedger\"") { "{\"result\":{\"sequence\":${100 + std.sys.Clock.now() / 5_000_000_000}}}" } else { answer.clone() }
+}
+
+test "a client tells what is wrong with the network" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Test } {
+    let anna = stellar.sandbox.person("anna")
+    let network = stellar.client.connect()?
+    network.fund(anna.id())?
+    let wasm = stellar.build.build("counter", FOLDER)?
+    let counter = network.deploy(anna, wasm, [])?
+    let wanted = [
+      (Mood.Busy, "the network had no room for the transaction"),
+      (Mood.Refusing, "the network does not take the transaction: another transaction of the account came first"),
+      (Mood.Forgetful, "came into no ledger, and will not any more"),
+      (Mood.Garbled, "`sendTransaction`: the answer is no JSON"),
+      (Mood.Greedy, "lumens, more than the limit of 5.0000000"),
+    ]
+    for (mood, text) in wanted {
+      provide { Troubled(mood) } {
+        let why = try { let _ = network.call(anna, counter, "increment", [], [])?; "it worked" } catch {
+          stellar.client.Problem { text } => text,
+          stellar.client.Refusal { text, .. } => text,
+        }
+        assert (if why.contains(text) { text } else { why }) == text
+      }
+    }
+  }
+}

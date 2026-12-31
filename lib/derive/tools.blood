@@ -1,0 +1,90 @@
+// What the derives have in common.
+namespace stellar.sdk
+
+const NAME_LIMIT: u64 = 32
+const FIELD_LIMIT: u64 = 30
+
+fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+fn word_ty(mut b: std.meta.Builder) -> std.meta.Ty { std.meta.u64_ty(mut b) }
+
+fn words_ty(mut b: std.meta.Builder, len: u64) -> std.meta.Ty {
+  let elem = std.meta.u64_ty(mut b)
+  std.meta.push_ty(mut b, .Array { len: len.to_u32(), elem })
+}
+
+fn words(mut b: std.meta.Builder, move items: std.Vec<std.meta.Expr>) -> std.meta.Expr {
+  let list: std.Vec<std.meta.ListItem> = []
+  for item in items { list.push(.Value { expr: item }) }
+  std.meta.push_expr(mut b, .List { items: list, clause: .None })
+}
+
+/// Ends every list of names, so that the program that finishes the file of a contract
+/// finds it.
+pub const NAMES_MARK: str = "stellar.names"
+
+// how many bytes of a list say where one name is
+const PLACE_BYTES: u64 = 8
+
+// Names for the host in one text: room for where each of them is in memory, the names, how
+// long each is, how many they are, and the mark. Where they are in memory is known only when
+// the file is finished; then the room is filled, and what comes behind the names is cut.
+fn name_list(names: std.Vec<str>) -> str {
+  let out = ""
+  for _ in 0..PLACE_BYTES * names.len() { out.push_byte(0) }
+  for name in names { out.push(name) }
+  for name in names { push_number(mut out, name.len()) }
+  push_number(mut out, names.len())
+  out.push(NAMES_MARK)
+  out
+}
+
+// four digits
+fn push_number(mut out: str, n: u64) {
+  let left: u64 = 1000
+  while left > 0 {
+    out.push_byte('0' + (n / left % 10).to_u8())
+    left /= 10
+  }
+}
+
+fn check_name(name: str, limit: u64) fails { std.meta.Refused } {
+  if name.len() > limit { fail refuse(name, "the name is longer than $limit characters") }
+}
+
+// a short name is a number that is known already
+fn is_short(name: str) -> bool { name.len() <= SMALL_LETTERS }
+
+// the fields in the order of the keys of a map
+fn sorted(fields: std.Vec<std.meta.Field>) -> std.Vec<u64> {
+  let order: std.Vec<u64> = [i for i in 0..fields.len()]
+  for i in 0..order.len() {
+    let k = i
+    while k > 0 && fields[order[k]].name < fields[order[k - 1]].name {
+      order.swap(k, k - 1)
+      k -= 1
+    }
+  }
+  order
+}
+
+// CamelCase as camel_case, by the rules of the official library
+fn snake(name: str) -> str {
+  let text: [u8] = name
+  let out = ""
+  let upper = false
+  let lower = false
+  for i in 0..text.len() {
+    let c = text[i]
+    let is_upper = c >= 'A' && c <= 'Z'
+    let is_lower = c >= 'a' && c <= 'z'
+    let next_lower = i + 1 < text.len() && text[i + 1] >= 'a' && text[i + 1] <= 'z'
+    if is_upper && (lower || upper && next_lower) { out.push("_") }
+    if is_upper || is_lower {
+      upper = is_upper
+      lower = is_lower
+    }
+    out.push_byte((if is_upper { c + 32 } else { c }) & 127)
+  }
+  out
+}

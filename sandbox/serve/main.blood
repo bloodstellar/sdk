@@ -1,0 +1,43 @@
+namespace sandbox
+
+const PORT: str = "8000"
+
+/// Runs a network of its own on this computer, for the tools that know one over the web. It
+/// is empty when it starts, and forgotten when it ends.
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
+  let arguments = std.os.args()
+  let port = std.text.parse_u64(if arguments.is_empty() { PORT } else { arguments[0] }) ?? 0
+  let version = if arguments.len() < 2 { stellar.apply.NEWEST.to_u64() } else { std.text.parse_u64(arguments[1]) ?? 0 }
+  if arguments.len() > 2 || port == 0 || port > std.u16.MAX.to_u64() || version > stellar.apply.NEWEST.to_u64() {
+    std.sys.Stdio.eprintln("usage: sandbox [PORT [VERSION]]")
+    std.sys.Process.exit(2)
+  }
+  provide { stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+    try { run(port.to_u16(), version.to_u32())? } catch {
+      stellar.sandbox.Problem { text } => stop(text),
+      std.sys.IoError { .. } => stop("cannot listen on port $port"),
+      why => stop("the pages do not fit together: $why"),
+    }
+  }
+}
+
+fn stop(why: str) needs { std.sys.Process, std.sys.Stdio } {
+  std.sys.Stdio.eprintln(why)
+  std.sys.Process.exit(1)
+}
+
+fn run(
+  port: u16,
+  version: u32,
+) needs { stellar.apply.Contracts, stellar.apply.Rehearsals, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { stellar.sandbox.Problem, http.RouteConflict, std.sys.IoError } {
+  let home = "http://localhost:$port"
+  provide { stellar.sandbox.server.Live(version, home), Web } {
+    let door = http.listen(port)?
+    defer std.sys.Net.close_quiet(move door)
+    std.sys.Stdio.eprintln("a network of version $version is at $home/rpc, and is called \"${stellar.sandbox.PASSPHRASE}\"")
+    http.serve_on(door, http.ServeOptions { config: http.Config { max_body: MOST_BODY } }, { _ => .Continue })?
+  }
+}
+
+// enough for the largest contract, as with the official server
+const MOST_BODY: u64 = 524_288

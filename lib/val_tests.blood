@@ -1,0 +1,57 @@
+namespace stellar.sdk
+
+// the kinds of values that can be a `T`, by their numbers
+fn kinds<T: Value>() -> str {
+  let out = ""
+  for kind in 0u64..80 {
+    let v = Val { bits: kind }
+    let fits = Value.fits<T>(v, { _: Ask, _: u64, _: u64 => 32 })
+    if fits { out.push(if out == "" { "$kind" } else { " $kind" }) }
+  }
+  out
+}
+
+@derive(Copy, stellar.sdk.Value)
+struct Pair { a: u32, b: u32 }
+
+@derive(Copy, stellar.sdk.Value)
+enum Shape { Round(u32), Flat }
+
+@derive(Copy, stellar.sdk.Value)
+@stellar.sdk.Value(numbered: true)
+enum Step { One, @stellar.sdk.Value(code: 5) Five }
+
+test "which values can be of a type" {
+  assert kinds<()>() == "2"
+  assert kinds<bool>() == "0 1"
+  assert kinds<u32>() == "4"
+  assert kinds<i32>() == "5"
+  assert kinds<u64>() == "6 64"
+  assert kinds<i64>() == "7 65"
+  assert kinds<Timepoint>() == "8 66"
+  assert kinds<Duration>() == "9 67"
+  assert kinds<U128>() == "10 68"
+  assert kinds<I128>() == "11 69"
+  assert kinds<U256>() == "12 70"
+  assert kinds<I256>() == "13 71"
+  assert kinds<Bytes>() == "72"
+  assert kinds<Bytes32>() == "72"
+  assert kinds<Bytes64>() == ""
+  assert kinds<stellar.sdk.String>() == "73"
+  assert kinds<Symbol>() == "14 74"
+  assert kinds<Vec<u32>>() == "75"
+  assert kinds<(u32, bool)>() == "75"
+  assert kinds<Shape>() == "75"
+  assert kinds<Map<u32, u32>>() == "76"
+  assert kinds<Pair>() == "76"
+  assert kinds<Address>() == "77"
+  assert kinds<MuxedAddress>() == "77 78"
+  assert kinds<Option<Address>>() == "2 77"
+}
+
+test "a number is a case only if there is one with it" {
+  for (code, known) in [(0u32, true), (1, false), (5, true), (6, false)] {
+    let v = Val { bits: small_u32(code) }
+    assert Value.fits<Step>(v, { _: Ask, _: u64, _: u64 => 0 }) == known
+  }
+}

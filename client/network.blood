@@ -1,0 +1,411 @@
+namespace stellar.client
+
+/// A network of Stellar, which `Server` answers for.
+pub struct Network {
+  pub name: str
+  /// The hash of the name, which is a part of everything that is signed.
+  pub id: [u8; 32]
+  /// The version of the protocol.
+  pub version: u32
+  /// The address of the web that gives lumens away, on networks for tests.
+  pub faucet: Option<str>
+  /// The most that a transaction may cost, in stroops. A lumen has 10,000,000.
+  pub most_fee: i64 = 50_000_000
+  /// The most that it may cost to put the file of a contract on the ledger, which pays for
+  /// some months in advance.
+  pub most_upload_fee: i64 = 2_000_000_000
+}
+
+const STROOPS: i64 = 10_000_000
+
+/// What a call did.
+pub struct Outcome {
+  pub value: stellar.xdr.ScVal
+  pub events: Vec<stellar.xdr.ContractEvent>
+  /// What the contracts reported on the way, as far as the server tells.
+  pub seen: Vec<stellar.xdr.DiagnosticEvent>
+  /// The transaction, and the ledger that it is in. Nothing if the call was only tried.
+  pub transaction: Option<Transaction>
+}
+
+@derive(Copy)
+pub struct Transaction {
+  pub hash: [u8; 32]
+  pub ledger: u32
+  /// What it paid, in stroops.
+  pub fee: i64
+}
+
+/// A contract, or the machine that runs it, ended a call.
+pub struct Refusal {
+  /// Nothing if only the text of the server says why.
+  pub error: Option<stellar.xdr.ScError>
+  pub text: str
+  /// What the contracts reported until then.
+  pub seen: Vec<stellar.xdr.DiagnosticEvent>
+}
+
+/// Asks the server which network it answers for.
+pub fn connect() -> Network needs { Server } fails { Problem } {
+  let v = ask("getNetwork", "{}")?
+  let name = text_in(v, "passphrase") ?? fail unreadable("the name of the network")
+  let version = number_in(v, "protocolVersion") ?? fail unreadable("the version of the network")
+  Network { id: std.crypto.sha256(std.bytes.of_str(name)), name, version: version.to_u32(), faucet: text_in(v, "friendbotUrl") }
+}
+
+/// The number of the last ledger.
+pub fn Network.latest(n: Network) -> u32 needs { Server } fails { Problem } {
+  let v = ask("getLatestLedger", "{}")?
+  (number_in(v, "sequence") ?? fail unreadable("the last ledger")).to_u32()
+}
+
+/// An entry of the ledger, if it is there.
+pub fn Network.entry(n: Network, key: stellar.xdr.LedgerKey) -> Option<stellar.xdr.LedgerEntryData> needs { Server } fails { Problem } {
+  let bytes: Vec<u8> = []
+  stellar.xdr.LedgerKey.write(key, mut bytes) catch { why => fail unwritable(why) }
+  let v = ask("getLedgerEntries", "{\"keys\":[\"${base64(bytes)}\"]}")?
+  let entries = field(v, "entries") ?? return .None
+  let first = entries.at(0) catch { std.NotFound {} => return .None }
+  let raw = bytes_in(first, "xdr") ?? fail unreadable("an entry of the ledger")
+  .Some(stellar.xdr.LedgerEntryData.decode(raw) catch { _ => fail unreadable("an entry of the ledger") })
+}
+
+/// Asks a network for tests for an account with lumens for `who`.
+pub fn Network.fund(n: Network, who: stellar.xdr.PublicKey) needs { Server } fails { Problem } {
+  let .Some(faucet) = n.faucet else { fail problem("${n.name} gives no lumens away") }
+  let .PublicKeyTypeEd25519(key) = who
+  let _ = Server.get("$faucet?addr=${stellar.strkey.show(.Account(key))}")?
+}
+
+/// The account of `who`.
+pub fn Network.account(n: Network, who: stellar.xdr.PublicKey) -> stellar.xdr.AccountEntry needs { Server } fails { Problem } {
+  let found = n.entry(.Account(stellar.xdr.LedgerKeyAccount { account_id: who }))?
+  if found is .Some(data) && data is .Account(account) { return account.clone() }
+  let .PublicKeyTypeEd25519(key) = who
+  fail problem("${stellar.strkey.show(.Account(key))} is no account on this network yet")
+}
+
+/// What a contract runs: its file, or nothing if it is the asset contract of the network.
+pub fn Network.code(n: Network, contract: stellar.xdr.ScAddress) -> Option<Vec<u8>> needs { Server } fails { Problem } {
+  let key: stellar.xdr.LedgerKey = .ContractData(stellar.xdr.LedgerKeyContractData { contract, key: .LedgerKeyContractInstance, durability: .Persistent })
+  let .Some(.ContractData(data)) = n.entry(key)? else { fail problem("there is no such contract on this network, or it is archived") }
+  let .ContractInstance(instance) = data.val else { fail unreadable("a contract") }
+  let hash = match instance.executable {
+    .Wasm(own) => own,
+    .StellarAsset => return .None,
+    // another contract says which code it is, and can change its mind
+    .ExternalRef(r) => {
+      let kept = n.entry(.ContractData(stellar.xdr.LedgerKeyContractData { contract: r.executable_owner, key: .ExecutableTag(r.tag.clone()), durability: .Persistent }))?
+      let .Some(.ContractData(named)) = kept else { fail problem("the contract shares the code of another one, which does not offer it any more") }
+      let .Bytes(shared) = named.val else { fail unreadable("which code the contract shares") }
+      if shared.len() != 32 { fail unreadable("which code the contract shares") }
+      let name: [u8; 32] = [0; 32]
+      name.copy_from(shared)
+      name
+    },
+  }
+  let .Some(.ContractCode(code)) = n.entry(.ContractCode(stellar.xdr.LedgerKeyContractCode { hash }))? else { fail problem("the code of the contract is archived") }
+  .Some(code.code.clone())
+}
+
+/// What a call would do now, without doing it.
+pub fn Network.look(n: Network, contract: stellar.xdr.ScAddress, function: str, args: Vec<stellar.xdr.ScVal>) -> Outcome needs { Server } fails { Problem, Refusal } {
+  // nobody pays for it, so it does not matter who asks
+  let tx = draft([0; 32], 0, invoke(calling(contract, function, args), []))
+  let tried = n.rehearse(tx)?
+  Outcome { value: tried.value.clone(), events: tried.events.clone(), seen: tried.seen.clone(), transaction: .None }
+}
+
+/// Calls a function of a contract in a transaction of `by`. The others in `signers` agree
+/// to whatever the contracts ask them for.
+pub fn Network.call(
+  n: Network,
+  by: stellar.tx.Key,
+  contract: stellar.xdr.ScAddress,
+  function: str,
+  args: Vec<stellar.xdr.ScVal>,
+  signers: Vec<stellar.tx.Key>,
+) -> Outcome needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  n.run(by, calling(contract, function, args), signers)?
+}
+
+/// Puts the file of a contract on the ledger if it is not there yet, and gives its hash.
+pub fn Network.upload(n: Network, by: stellar.tx.Key, wasm: [u8]) -> [u8; 32] needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  let hash = std.crypto.sha256(wasm)
+  if n.entry(.ContractCode(stellar.xdr.LedgerKeyContractCode { hash }))? is .None { let _ = n.run(by, .UploadContractWasm(wasm.to_vec()), [])? }
+  hash
+}
+
+/// Makes a contract from a file, and calls its constructor if it has one.
+pub fn Network.deploy(n: Network, by: stellar.tx.Key, wasm: [u8], args: Vec<stellar.xdr.ScVal>) -> stellar.xdr.ScAddress needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  let hash = n.upload(by, wasm)?
+  // an account uses each of its numbers once, so no two contracts get the same salt
+  let count: Vec<u8> = []
+  count.push_u64_be(n.account(by.id())?.seq_num.cast_unsigned())
+  let preimage: stellar.xdr.ContractIdPreimage = .Address(stellar.xdr.ContractIdPreimageFromAddress { address: by.address(), salt: std.crypto.sha256(count) })
+  let made = n.run(by, .CreateContractV2(stellar.xdr.CreateContractArgsV2 { contract_id_preimage: preimage, executable: .Wasm(hash), constructor_args: args.clone() }), [])?
+  let .Address(address) = made.value else { fail unreadable("the address of the new contract") }
+  address
+}
+
+/// The address of the contract of an asset, whether someone has made it already or not.
+pub fn Network.asset_address(n: Network, asset: stellar.xdr.Asset) -> stellar.xdr.ScAddress fails { Problem } {
+  stellar.tx.asset_contract(n.id, asset) catch { why => fail unwritable(why) }
+}
+
+/// Makes the contract of an asset, which everyone can do once. It belongs to the network, and
+/// nobody has more to say about it for having made it.
+pub fn Network.deploy_asset(n: Network, by: stellar.tx.Key, asset: stellar.xdr.Asset) -> stellar.xdr.ScAddress needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  let _ = n.run(by, .CreateContract(stellar.xdr.CreateContractArgs { contract_id_preimage: .Asset(asset), executable: .StellarAsset }), [])?
+  n.asset_address(asset)?
+}
+
+/// Runs a host function: tries it first to see what it needs, and then sends it.
+pub fn Network.run(
+  n: Network,
+  by: stellar.tx.Key,
+  function: stellar.xdr.HostFunction,
+  signers: Vec<stellar.tx.Key>,
+) -> Outcome needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  let p = n.prepare(by, function)?
+  for signer in signers { p.sign(signer) }
+  n.finish(p)?
+}
+
+/// A call that was tried, and waits for those who have to agree to it.
+pub struct Pending {
+  /// The permissions that are asked for, but for that of the one who pays.
+  pub requests: Vec<Request>
+  priv by: stellar.tx.Key
+  priv sequence: i64
+  priv function: stellar.xdr.HostFunction
+  priv tried: Tried
+}
+
+/// A permission that a contract asks for.
+pub struct Request {
+  pub who: stellar.xdr.ScAddress
+  /// What is signed to give it.
+  pub hash: [u8; 32]
+  pub is_given: bool
+  // its place among the permissions of the call, and how long it holds
+  priv at: u64
+  priv until: u32
+}
+
+/// Tries a function of a contract for a transaction of `by`, to see who has to agree to it.
+/// `finish` sends it. `call` does both, if only accounts are asked.
+pub fn Network.prepare_call(
+  n: Network,
+  by: stellar.tx.Key,
+  contract: stellar.xdr.ScAddress,
+  function: str,
+  args: Vec<stellar.xdr.ScVal>,
+) -> Pending needs { Server } fails { Problem, Refusal } {
+  n.prepare(by, calling(contract, function, args))?
+}
+
+/// Tries a host function for a transaction of `by`, to see who has to agree to it.
+pub fn Network.prepare(n: Network, by: stellar.tx.Key, function: stellar.xdr.HostFunction) -> Pending needs { Server } fails { Problem, Refusal } {
+  let sequence = n.account(by.id())?.seq_num + 1
+  let tried = n.rehearse(draft(by.public(), sequence, invoke(function, [])))?
+  let until = tried.ledger + PERMISSION_LEDGERS
+  let requests: Vec<Request> = []
+  for at in 0..tried.auth.len() {
+    let .Some(who) = stellar.tx.asked(tried.auth[at]) else { continue }
+    let hash = stellar.tx.permission_hash(n.id, tried.auth[at], until) catch { why => fail unwritable(why) }
+    requests.push(Request { who, hash, is_given: false, at, until })
+  }
+  Pending { requests, by, sequence, function: function.clone(), tried }
+}
+
+/// Gives the permissions that the account with this key is asked for.
+pub fn Pending.sign(mut p: Pending, key: stellar.tx.Key) {
+  for i in 0..p.requests.len() {
+    if p.requests[i].who is .Account(id) && id == key.id() { p.give(i, key.vouch(p.requests[i].hash)) }
+  }
+}
+
+/// Gives the permission at place `i` of `requests`, with a signature in the form that whoever
+/// is asked wants. For a contract that is what its `check_auth` takes.
+pub fn Pending.give(mut p: Pending, i: u64, signature: stellar.xdr.ScVal) {
+  let r = p.requests[i]
+  p.tried.auth[r.at] = stellar.tx.permitted(p.tried.auth[r.at], r.until, signature)
+  p.requests[i].is_given = true
+}
+
+/// Sends a call to which everyone has agreed.
+pub fn Network.finish(n: Network, p: Pending) -> Outcome needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  for r in p.requests { if !r.is_given { fail problem("${stellar.values.show_address(r.who)} has to agree to this call, and does not sign it") } }
+  let tx = draft(p.by.public(), p.sequence, invoke(p.function, p.tried.auth))
+  // checking the signatures is work too
+  let tried = if p.requests.is_empty() { p.tried.clone() } else { n.rehearse(tx)? }
+  n.send(p.by, tx, tried.data, tried.fee, if p.function is .UploadContractWasm(_) { n.most_upload_fee } else { n.most_fee })?
+}
+
+// how long a permission may be used, and how long a transaction may wait for its ledger
+const PERMISSION_LEDGERS: u32 = 100
+const WAIT_LEDGERS: u32 = 12
+
+fn calling(contract: stellar.xdr.ScAddress, function: str, args: Vec<stellar.xdr.ScVal>) -> stellar.xdr.HostFunction {
+  .InvokeContract(stellar.xdr.InvokeContractArgs { contract_address: contract, function_name: std.bytes.of_str(function), args: args.clone() })
+}
+
+fn invoke(function: stellar.xdr.HostFunction, auth: Vec<stellar.xdr.SorobanAuthorizationEntry>) -> stellar.xdr.OperationBody {
+  .InvokeHostFunction(stellar.xdr.InvokeHostFunctionOp { host_function: function.clone(), auth: auth.clone() })
+}
+
+const INCLUSION_FEE: i64 = 100
+
+fn draft(by: [u8; 32], sequence: i64, body: stellar.xdr.OperationBody) -> stellar.xdr.Transaction {
+  stellar.xdr.Transaction {
+    source_account: .Ed25519(by),
+    fee: INCLUSION_FEE.to_u32(),
+    seq_num: sequence,
+    cond: .None,
+    memo: .None,
+    operations: [stellar.xdr.Operation { source_account: .None, body: body.clone() }],
+    ext: .V0,
+  }
+}
+
+/// What trying a call showed.
+struct Tried {
+  value: stellar.xdr.ScVal
+  auth: Vec<stellar.xdr.SorobanAuthorizationEntry>
+  events: Vec<stellar.xdr.ContractEvent>
+  seen: Vec<stellar.xdr.DiagnosticEvent>
+  data: stellar.xdr.SorobanTransactionData
+  // for its resources
+  fee: i64
+  ledger: u32
+}
+
+fn Network.rehearse(n: Network, tx: stellar.xdr.Transaction) -> Tried needs { Server } fails { Problem, Refusal } {
+  let bytes: Vec<u8> = []
+  stellar.xdr.TransactionEnvelope.write(.Tx(stellar.xdr.TransactionV1Envelope { tx: tx.clone(), signatures: [] }), mut bytes) catch { why => fail unwritable(why) }
+  let v = ask("simulateTransaction", "{\"transaction\":\"${base64(bytes)}\"}")?
+  let seen = [stellar.xdr.DiagnosticEvent.decode(raw) catch { _ => fail unreadable("an event") } for raw in all_bytes_in(v, "events")]
+  if text_in(v, "error") is .Some(text) { fail refusal(text, seen) }
+  let result = (field(v, "results") ?? .Null).at(0) catch { _ => fail unreadable("the result of a call") }
+  let raw = bytes_in(result, "xdr") ?? fail unreadable("the result of a call")
+  let needed = bytes_in(v, "transactionData") ?? fail unreadable("what a call needs")
+  Tried {
+    value: stellar.xdr.ScVal.decode(raw) catch { _ => fail unreadable("the result of a call") },
+    auth: [stellar.xdr.SorobanAuthorizationEntry.decode(raw) catch { _ => fail unreadable("a permission") } for raw in all_bytes_in(result, "auth")],
+    events: [event.event.clone() for event in seen if event.event.type_ is .Contract],
+    seen,
+    data: stellar.xdr.SorobanTransactionData.decode(needed) catch { _ => fail unreadable("what a call needs") },
+    fee: number_in(v, "minResourceFee") ?? fail unreadable("the fee of a call"),
+    ledger: (number_in(v, "latestLedger") ?? fail unreadable("the last ledger")).to_u32(),
+  }
+}
+
+// The host reports an error as an event with the error as its second topic. The last one is
+// what the call ended with.
+fn refusal(text: str, seen: Vec<stellar.xdr.DiagnosticEvent>) -> Refusal {
+  let error: Option<stellar.xdr.ScError> = .None
+  for event in seen {
+    let .V0(body) = event.event.body
+    if body.topics.len() == 2 && body.topics[0] is .Symbol(name) && name == b"error" && body.topics[1] is .SError(why) { error = .Some(why) }
+  }
+  Refusal { error, text: text.clone(), seen: seen.clone() }
+}
+
+// signs a transaction, sends it, and waits until it is in a ledger
+fn Network.send(
+  n: Network,
+  by: stellar.tx.Key,
+  tx: stellar.xdr.Transaction,
+  data: stellar.xdr.SorobanTransactionData,
+  fee: i64,
+  most: i64,
+) -> Outcome needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  let offer = offered_fee()
+  // the network has 32 bits for a fee
+  let limit = std.num.min(most, std.u32.MAX.to_i64())
+  if offer + fee > limit { fail problem("this would cost up to ${lumens(offer + fee)} lumens, more than the limit of ${lumens(limit)}") }
+  let ready = tx.clone()
+  ready.fee = (offer + fee).to_u32()
+  ready.ext = .V1(stellar.xdr.SorobanTransactionData { resource_fee: fee, ..data.clone() })
+  let last = n.latest()? + WAIT_LEDGERS
+  // after this ledger it is certain that it will never be done
+  ready.cond = .V2(stellar.xdr.PreconditionsV2 {
+    time_bounds: .None,
+    ledger_bounds: .Some(stellar.xdr.LedgerBounds { min_ledger: 0, max_ledger: last }),
+    min_seq_num: .None,
+    min_seq_age: 0,
+    min_seq_ledger_gap: 0,
+    extra_signers: [],
+  })
+  let envelope = by.seal(n.id, ready) catch { why => fail unwritable(why) }
+  let hash = stellar.tx.hash(n.id, envelope) catch { why => fail unwritable(why) }
+  let bytes: Vec<u8> = []
+  stellar.xdr.TransactionEnvelope.write(envelope, mut bytes) catch { why => fail unwritable(why) }
+  let question = "{\"transaction\":\"${base64(bytes)}\"}"
+  loop {
+    let v = ask("sendTransaction", question)?
+    match text_in(v, "status") ?? "" {
+      "PENDING" | "DUPLICATE" => break,
+      "TRY_AGAIN_LATER" => {
+        if n.latest()? > last { fail problem("the network had no room for the transaction") }
+        std.sys.Clock.sleep(std.time.seconds(2))
+      },
+      _ => fail problem("the network does not take the transaction: ${reason(bytes_in(v, "errorResultXdr"))}"),
+    }
+  }
+  n.wait_for(hash, last)?
+}
+
+fn Network.wait_for(n: Network, hash: [u8; 32], last: u32) -> Outcome needs { Server, std.sys.Clock } fails { Problem, Refusal } {
+  loop {
+    let v = ask("getTransaction", "{\"hash\":\"${std.enc.hex_str(hash)}\"}")?
+    let status = text_in(v, "status") ?? ""
+    if status == "NOT_FOUND" {
+      if (number_in(v, "latestLedger") ?? 0) > last.to_i64() { fail problem("the transaction ${std.enc.hex_str(hash)} came into no ledger, and will not any more") }
+      std.sys.Clock.sleep(std.time.seconds(1))
+      continue
+    }
+    let result = stellar.xdr.TransactionResult.decode(bytes_in(v, "resultXdr") ?? []) catch { _ => fail unreadable("the result of a transaction") }
+    let seen: Vec<stellar.xdr.DiagnosticEvent> = []
+    for raw in all_bytes_in(v, "diagnosticEventsXdr") { if (try stellar.xdr.DiagnosticEvent.decode(raw)) is .Ok(event) { seen.push(event) } }
+    if status != "SUCCESS" {
+      fail refusal("the transaction ${std.enc.hex_str(hash)} failed: ${reason(bytes_in(v, "resultXdr"))}", seen)
+    }
+    let meta = stellar.xdr.TransactionMeta.decode(bytes_in(v, "resultMetaXdr") ?? []) catch { _ => fail unreadable("what a transaction did") }
+    let (value, events) = did(meta)
+    let ledger = (number_in(v, "ledger") ?? 0).to_u32()
+    return Outcome { value, events, seen, transaction: .Some(Transaction { hash, ledger, fee: result.fee_charged }) }
+  }
+}
+
+// what a contract gave back, and what it said
+fn did(meta: stellar.xdr.TransactionMeta) -> (stellar.xdr.ScVal, Vec<stellar.xdr.ContractEvent>) {
+  match meta {
+    .V3(m) => if m.soroban_meta is .Some(s) { return (s.return_value.clone(), s.events.clone()) },
+    .V4(m) => {
+      let events: Vec<stellar.xdr.ContractEvent> = []
+      for op in m.operations { for event in op.events { events.push(event.clone()) } }
+      if m.soroban_meta is .Some(s) { return (s.return_value.clone() ?? .Void, events) }
+    },
+    _ => {},
+  }
+  (.Void, [])
+}
+
+// The price that most of the last transactions with contracts offered for being taken.
+fn offered_fee() -> i64 needs { Server } {
+  let v = ask("getFeeStats", "{}") catch { Problem { .. } => return INCLUSION_FEE }
+  let .Some(stats) = field(v, "sorobanInclusionFee") else { return INCLUSION_FEE }
+  std.num.max(INCLUSION_FEE, number_in(stats, "p90") ?? INCLUSION_FEE)
+}
+
+/// An amount of stroops in lumens.
+pub fn lumens(stroops: i64) -> str {
+  let rest = "${stroops % STROOPS + STROOPS}"
+  "${stroops / STROOPS}.${rest[1..].clone()}"
+}
+
+fn reason(raw: Option<Vec<u8>>) -> str {
+  if (try stellar.xdr.TransactionResult.decode(raw ?? [])) is .Ok(result) { stellar.tx.explain(result.result) } else { "it does not say why" }
+}

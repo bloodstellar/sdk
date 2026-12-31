@@ -1,0 +1,148 @@
+namespace stellar.sdk
+
+// words from which hard cases are made: the ends of the range, and what is next to them
+const WORDS: [u64; 12] = [
+  0, 1, 2, 3, 10, 0xffff_ffff, 0x1_0000_0000, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0x8000_0000_0000_0001,
+  0xffff_ffff_ffff_fffe, 0xffff_ffff_ffff_ffff,
+]
+
+fn big(a: U128) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(a.high).shl(64).add(std.bigint.BigInt.from_u64(a.low)) }
+
+fn big_signed(a: I128) -> std.bigint.BigInt {
+  std.bigint.BigInt.from_i64(a.high).shl(64).add(std.bigint.BigInt.from_u64(a.low))
+}
+
+fn rounded_down(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt fails { std.DivByZero } {
+  let (quotient, rest) = a.div_rem(b)?
+  if rest.is_zero() || rest.is_neg() == b.is_neg() { quotient } else { quotient.sub(std.bigint.BigInt.one()) }
+}
+
+fn rounded_up(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt fails { std.DivByZero } { rounded_down(a.neg(), b)?.neg() }
+
+fn some_numbers() -> std.Vec<U128> {
+  let out: std.Vec<U128> = []
+  for high in WORDS { for low in WORDS { out.push(U128 { high, low }) } }
+  let state: u64 = 88172645463325252
+  for i in 0..100 {
+    let words: [u64; 2] = [0; 2]
+    for k in 0..2 {
+      state ^= state << 13
+      state ^= state >> 7
+      state ^= state << 17
+      words[k] = state
+    }
+    // of every size
+    let cut = i % 64
+    out.push(if i % 2 == 0 { U128 { high: words[0] >> cut, low: words[1] } } else { u128(words[1] >> cut) })
+  }
+  out
+}
+
+test "whole numbers count as the ones of the standard library do" {
+  let limit = std.bigint.BigInt.one().shl(128)
+  let numbers = some_numbers()
+  let checked: u64 = 0
+  for a in numbers {
+    for b in numbers {
+      let (x, y) = (big(a), big(b))
+      if x.add(y) < limit { assert big(a.add(b)) == x.add(y) }
+      if !(a < b) { assert big(a.sub(b)) == x.sub(y) }
+      if x.mul(y) < limit { assert big(a.mul(b)) == x.mul(y) }
+      assert (a < b) == (x < y)
+      if b != u128(0) {
+        let (quotient, rest) = a.div_rem(b)
+        assert big(quotient) == rounded_down(x, y)?
+        assert big(quotient).mul(y).add(big(rest)) == x
+        assert rest < b
+      }
+      checked += 1
+    }
+  }
+  assert checked == 244 * 244
+}
+
+test "whole numbers with a sign count as the ones of the standard library do" {
+  let limit = std.bigint.BigInt.one().shl(127)
+  let lowest = limit.neg()
+  let numbers = [I128 { high: n.high.cast_signed(), low: n.low } for n in some_numbers()]
+  for a in numbers {
+    for b in numbers {
+      let (x, y) = (big_signed(a), big_signed(b))
+      let sum = x.add(y)
+      if sum < limit && !(sum < lowest) { assert big_signed(a.add(b)) == sum }
+      let difference = x.sub(y)
+      if difference < limit && !(difference < lowest) { assert big_signed(a.sub(b)) == difference }
+      let product = x.mul(y)
+      if product < limit && !(product < lowest) { assert big_signed(a.mul(b)) == product }
+      assert (a < b) == (x < y)
+      if b == i128(0) || a == I128.MIN && b == i128(-1) { continue }
+      let (quotient, rest) = x.div_rem(y)?
+      assert big_signed(a.div(b)) == quotient
+      assert big_signed(a.rem(b)) == rest
+    }
+  }
+}
+
+test "a product can be larger than its parts when it is divided at once" {
+  let limit = std.bigint.BigInt.one().shl(128)
+  let numbers = some_numbers()
+  let state: u64 = 1234567
+  let checked: u64 = 0
+  for a in numbers {
+    for b in numbers {
+      state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+      let c = numbers[(state >> 33) % numbers.len()]
+      if c == u128(0) { continue }
+      let product = big(a).mul(big(b))
+      if rounded_up(product, big(c))? < limit {
+        assert big(a.mul_div_down(b, c)) == rounded_down(product, big(c))?
+        assert big(a.mul_div_up(b, c)) == rounded_up(product, big(c))?
+        checked += 1
+      }
+    }
+  }
+  assert checked > 10_000
+}
+
+test "a product with a sign is divided to the lower or the higher number" {
+  let limit = std.bigint.BigInt.one().shl(127)
+  let numbers = [I128 { high: n.high.cast_signed(), low: n.low } for n in some_numbers()]
+  let state: u64 = 7654321
+  let checked: u64 = 0
+  for a in numbers {
+    for b in numbers {
+      state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+      let c = numbers[(state >> 33) % numbers.len()]
+      if c == i128(0) { continue }
+      let product = big_signed(a).mul(big_signed(b))
+      let low = rounded_down(product, big_signed(c))?
+      let high = rounded_up(product, big_signed(c))?
+      if high < limit && !(low < limit.neg()) {
+        assert big_signed(a.mul_div_down(b, c)) == low
+        assert big_signed(a.mul_div_up(b, c)) == high
+        checked += 1
+      }
+    }
+  }
+  assert checked > 10_000
+}
+
+test "whole numbers are written out" {
+  for n in some_numbers() {
+    assert "$n" == big(n).to_str()
+    let signed = I128 { high: n.high.cast_signed(), low: n.low }
+    assert "$signed" == big_signed(signed).to_str()
+  }
+}
+
+test "whole numbers become shorter ones when they fit" {
+  assert u128(7).to_u64()? == 7
+  assert i128(-7).to_i64()? == -7
+  assert u128(7).to_i128()? == i128(7)
+  assert i128(7).to_u128()? == u128(7)
+  assert (try U128.MAX.to_u64()).ok() is .None
+  assert (try U128.MAX.to_i128()).ok() is .None
+  assert (try i128(-1).to_u128()).ok() is .None
+  assert (try I128.MAX.to_i64()).ok() is .None
+  assert (try I128 { high: -1, low: 0 }.to_i64()).ok() is .None
+}

@@ -1,0 +1,57 @@
+namespace lender
+
+/// Keeps programs for other contracts to run, and can run one of someone else itself. All of this
+/// came with version 28.
+@derive(stellar.sdk.Contract)
+pub service Lender {
+  /// Offers a program under a name, instead of the one that was offered before.
+  fn offer(name: stellar.sdk.String, code: stellar.sdk.Bytes32)
+
+  fn take_back(name: stellar.sdk.String)
+
+  /// Makes a contract that runs whatever `owner` offers under that name.
+  fn hire(owner: stellar.sdk.Address, name: stellar.sdk.String, salt: stellar.sdk.Bytes32) -> stellar.sdk.Address
+
+  /// Runs what `owner` offers from now on.
+  fn follow(owner: stellar.sdk.Address, name: stellar.sdk.String)
+
+  /// Pays for an offer longer, if that is worth it.
+  fn prolong(name: stellar.sdk.String, to: u32, least: u32, most: u32)
+
+  fn prolong_contract(other: stellar.sdk.Address, to: u32, least: u32, most: u32)
+
+  /// What runs at an address.
+  fn runs(who: stellar.sdk.Address) -> stellar.sdk.Val
+}
+
+pub layer Lender.Live: Lender needs { stellar.sdk.OnChain, stellar.sdk.Host } {
+  fn offer(name: stellar.sdk.String, code: stellar.sdk.Bytes32) { stellar.sdk.SharedCode.new(name).put(code) }
+
+  fn take_back(name: stellar.sdk.String) { stellar.sdk.Storage.remove(stellar.sdk.Deploy.code_key(name), .Persistent) }
+
+  fn hire(owner: stellar.sdk.Address, name: stellar.sdk.String, salt: stellar.sdk.Bytes32) -> stellar.sdk.Address {
+    let nothing = stellar.sdk.Vec<stellar.sdk.Val>.new()
+    stellar.sdk.Deploy.create_following(stellar.sdk.Ledger.contract(), owner, stellar.sdk.SharedCode.new(name), salt, stellar.sdk.val(nothing))
+  }
+
+  fn follow(owner: stellar.sdk.Address, name: stellar.sdk.String) { stellar.sdk.Deploy.follow(owner, stellar.sdk.SharedCode.new(name)) }
+
+  fn prolong(name: stellar.sdk.String, to: u32, least: u32, most: u32) {
+    stellar.sdk.Storage.extend_within(stellar.sdk.Deploy.code_key(name), .Persistent, to, least, most)
+  }
+
+  fn prolong_contract(other: stellar.sdk.Address, to: u32, least: u32, most: u32) {
+    stellar.sdk.Deploy.extend_within(other, .All, to, least, most)
+  }
+
+  fn runs(who: stellar.sdk.Address) -> stellar.sdk.Val { stellar.sdk.Deploy.executable(who) }
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Lender.Live } { Lender.call(op, args) }
+}

@@ -1,0 +1,215 @@
+namespace stellar.sdk
+
+/// Any value, the way the host hands it over: a small one is in the number
+/// itself, for a larger one it is the number of an object that the host keeps.
+/// Two numbers can stand for equal objects, so there is no `==` here: use `same`
+/// and `compare`.
+@derive(Copy)
+pub struct Val { priv bits: u64 }
+
+priv const FALSE: u64 = 0
+priv const TRUE: u64 = 1
+priv const VOID: u64 = 2
+priv const FAILED: u64 = 3
+priv const SMALL_U32: u64 = 4
+priv const SMALL_I32: u64 = 5
+priv const SMALL_U64: u64 = 6
+priv const SMALL_I64: u64 = 7
+priv const SMALL_TIMEPOINT: u64 = 8
+priv const SMALL_DURATION: u64 = 9
+priv const SMALL_U128: u64 = 10
+priv const SMALL_I128: u64 = 11
+priv const SMALL_U256: u64 = 12
+priv const SMALL_I256: u64 = 13
+priv const SMALL_SYMBOL: u64 = 14
+priv const LARGE_U64: u64 = 64
+priv const LARGE_I64: u64 = 65
+priv const LARGE_TIMEPOINT: u64 = 66
+priv const LARGE_DURATION: u64 = 67
+priv const LARGE_U128: u64 = 68
+priv const LARGE_I128: u64 = 69
+priv const LARGE_U256: u64 = 70
+priv const LARGE_I256: u64 = 71
+priv const LARGE_BYTES: u64 = 72
+priv const LARGE_STRING: u64 = 73
+priv const LARGE_SYMBOL: u64 = 74
+priv const LARGE_VEC: u64 = 75
+priv const LARGE_MAP: u64 = 76
+priv const LARGE_ADDRESS: u64 = 77
+priv const LARGE_MUXED: u64 = 78
+priv const LARGE_TAG: u64 = 79
+
+pub fn Val.from_bits(bits: u64) -> Val { Val { bits } }
+
+pub fn Val.to_bits(v: Val) -> u64 { v.bits }
+
+/// The value that says nothing, as a function without a result gives it.
+pub fn Val.void() -> Val { Val { bits: VOID } }
+
+pub fn Val.is_void(v: Val) -> bool { v.bits == VOID }
+
+fn Val.kind(v: Val) -> u64 { v.bits & 0xff }
+
+fn Val.is_either(v: Val, small: u64, large: u64) -> bool { v.kind() == small || v.kind() == large }
+
+fn Val.high(v: Val) -> u32 { (v.bits >> 32).to_u32() }
+
+// Stops the contract when it is handed something else than agreed.
+fn Val.expect(v: Val, kind: u64) { if v.kind() != kind { wrong_type() } }
+
+@cold
+fn wrong_type() { assert false }
+
+fn small_u32(n: u32) -> u64 { (n.to_u64() << 32) | SMALL_U32 }
+
+/// The arguments of a call, where the file of the contract puts them.
+@repr(C)
+pub struct Args { priv at: [u64; 32] }
+
+/// The argument at place `i`.
+@inline(always)
+pub fn Args.nth(args: Args, i: u64) -> Val { Val { bits: args.at[i] } }
+
+/// What a conversion asks of the host about one value.
+@derive(Copy)
+pub enum Ask {
+  NewU64, U64
+  NewI64, I64
+  NewTimepoint, Timepoint
+  NewDuration, Duration
+  NewU128, U128High, U128Low
+  NewI128, I128High, I128Low
+  First, BytesLen
+}
+
+/// What a conversion asks of the host about many values at once, or with names.
+@derive(Copy)
+pub enum Fill { NewVec, Vec, NewMap, Map, NewSymbol, Index }
+
+@inline(always)
+fn answer(ask: Ask, a: u64, b: u64) -> u64 needs { Env } {
+  match ask {
+    .NewU64 => Env.obj_from_u64(a),
+    .U64 => Env.obj_to_u64(a),
+    .NewI64 => Env.obj_from_i64(a.cast_signed()),
+    .I64 => Env.obj_to_i64(a).cast_unsigned(),
+    .NewTimepoint => Env.timepoint_obj_from_u64(a),
+    .Timepoint => Env.timepoint_obj_to_u64(a),
+    .NewDuration => Env.duration_obj_from_u64(a),
+    .Duration => Env.duration_obj_to_u64(a),
+    .NewU128 => Env.obj_from_u128_pieces(a, b),
+    .U128High => Env.obj_to_u128_hi64(a),
+    .U128Low => Env.obj_to_u128_lo64(a),
+    .NewI128 => Env.obj_from_i128_pieces(a.cast_signed(), b),
+    .I128High => Env.obj_to_i128_hi64(a).cast_unsigned(),
+    .I128Low => Env.obj_to_i128_lo64(a),
+    .First => Env.vec_front(a),
+    .BytesLen => Env.bytes_len(a) >> 32,
+  }
+}
+
+// `words` holds what is inside of a list or a map, or first what the question is about
+@inline(always)
+fn answer_many(fill: Fill, names: [u8], mut words: [u64]) -> u64 needs { Env } {
+  match fill {
+    .NewVec => Env.vec_new_from_linear_memory(words),
+    .Vec => {
+      let v = words[0]
+      Env.vec_unpack_to_linear_memory(v, mut words)
+    },
+    .NewMap => Env.map_new_from_linear_memory(words, names),
+    .Map => {
+      let m = words[0]
+      Env.sparse_map_unpack_to_linear_memory(m, mut words, names)
+    },
+    .NewSymbol => Env.symbol_new_from_linear_memory(names),
+    .Index => Env.symbol_index_in_linear_memory(words[0], words[1], names) >> 32,
+  }
+}
+
+/// `x` for the host.
+pub fn val<T: Value>(x: T) -> Val needs { Env } {
+  x.to_val(
+    { ask: Ask, a: u64, b: u64 => answer(ask, a, b) },
+    { fill: Fill, names: [u8], mut words: [u64] => answer_many(fill, names, mut words) },
+  )
+}
+
+/// What `v` is, which stops the contract if it is not a `T`.
+pub fn Val.read<T: Value>(v: Val) -> T needs { Env } {
+  Value.from_val<T>(
+    v,
+    { ask: Ask, a: u64, b: u64 => answer(ask, a, b) },
+    { fill: Fill, names: [u8], mut words: [u64] => answer_many(fill, names, mut words) },
+  )
+}
+
+impl Value for Val {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val { x }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self { v }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { true }
+  fn is_object() -> bool { false }
+  fn describe(mut s: Spec) { s.kind(.Val) }
+}
+
+/// Whether two values are equal, down to what is inside of them.
+pub fn same<T: Value>(a: T, b: T) -> bool needs { Env } {
+  let x = val(a)
+  let y = val(b)
+  if x.bits == y.bits { return true }
+  // a small value has only one form
+  if !Value.is_object<T>() && x.is_small() && y.is_small() { return false }
+  Env.obj_cmp(x.bits, y.bits) == 0
+}
+
+/// How two values are ordered, which is also the order of keys in a map.
+pub fn compare<T: Value>(a: T, b: T) -> Ordering needs { Env } {
+  let x = val(a)
+  let y = val(b)
+  if x.bits == y.bits { return .Equal }
+  if !Value.is_object<T>() && x.is_small() && y.is_small() { return compare_small(x, y) }
+  Env.obj_cmp(x.bits, y.bits).cmp(0)
+}
+
+// everything from here on is an object of the host
+const LARGE: u64 = 64
+
+fn Val.is_small(v: Val) -> bool { v.kind() < LARGE }
+
+fn compare_small(x: Val, y: Val) -> Ordering {
+  let kind = x.kind()
+  if kind != y.kind() { return kind.cmp(y.kind()) }
+  if kind == SMALL_I32 || kind == SMALL_I64 || kind == SMALL_I128 || kind == SMALL_I256 {
+    return x.bits.cast_signed().cmp(y.bits.cast_signed())
+  }
+  if kind == FAILED {
+    let types = (x.bits & 0xffff_ffff).cmp(y.bits & 0xffff_ffff)
+    return if types is .Equal { x.high().cmp(y.high()) } else { types }
+  }
+  if kind != SMALL_SYMBOL { return x.bits.cmp(y.bits) }
+  for i in 0..SMALL_LETTERS {
+    let order = letter(x, i).cmp(letter(y, i))
+    if !(order is .Equal) { return order }
+  }
+  .Equal
+}
+
+// the letters of a short symbol are packed from its end, six bits each
+const SMALL_LETTERS: u64 = 9
+const UNDERSCORE: u64 = '_'
+const DIGIT: u64 = '0'
+const UPPER: u64 = 'A'
+const LOWER: u64 = 'a'
+
+// the letter at place `i`, as a byte; 0 behind the end
+fn letter(v: Val, i: u64) -> u64 {
+  let body = v.bits >> 8
+  let count: u64 = 0
+  for n in 0..SMALL_LETTERS { if body >> (6 * n) != 0 { count = n + 1 } }
+  if i >= count { return 0 }
+  let code = (body >> (6 * (count - 1 - i))) & 63
+  if code == 1 { return UNDERSCORE }
+  if code < 12 { return code - 2 + DIGIT }
+  if code < 38 { return code - 12 + UPPER }
+  code - 38 + LOWER
+}

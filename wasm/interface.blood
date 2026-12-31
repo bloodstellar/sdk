@@ -1,0 +1,91 @@
+namespace stellar.wasm
+
+/// What a contract says about itself in its file.
+pub struct Interface {
+  /// The version of the protocol that it needs at least.
+  pub protocol: u32
+  pub functions: Vec<stellar.xdr.ScSpecFunctionV0>
+  /// Structs, unions, enums and errors.
+  pub types: Vec<stellar.xdr.ScSpecEntry>
+  pub events: Vec<stellar.xdr.ScSpecEventV0>
+  pub notes: Vec<Note>
+  /// The names under which its functions can be called, also of those that it does not
+  /// describe.
+  pub exports: Vec<str>
+}
+
+/// The function called `name`.
+pub fn Interface.function(i: Interface, name: str) -> Option<stellar.xdr.ScSpecFunctionV0> {
+  let wanted = std.bytes.of_str(name)
+  for f in i.functions { if f.name == wanted { return .Some(f.clone()) } }
+  .None
+}
+
+const SPEC: str = "contractspecv0"
+const VERSION: str = "contractenvmetav0"
+const NOTES: str = "contractmetav0"
+
+// the number of the section that says what can be reached from outside
+const EXPORTS: u8 = 7
+
+/// Reads what a contract says about itself, whatever language it was written in.
+pub fn read_interface(contract: [u8]) -> Interface fails { Refused } {
+  let out = Interface { protocol: 0, functions: [], types: [], events: [], notes: [], exports: [] }
+  if contract.len() < MAGIC.len() || contract[..MAGIC.len()] != MAGIC { fail refused("this is no WebAssembly file") }
+  let at = MAGIC.len()
+  while at < contract.len() {
+    let id = byte(contract, mut at)?
+    let body = part(contract, mut at)?
+    let i: u64 = 0
+    if id == EXPORTS {
+      for _ in 0..number(body, mut i)? {
+        let export = read_export(body, mut i)?
+        // `_` is left behind by the official library, and does nothing
+        if export.kind == .Function && export.name != "_" { out.exports.push(export.name) }
+      }
+    }
+    if id != 0 { continue }
+    let name = name_of(body, mut i)?
+    let content = body[i..]
+    if name == SPEC {
+      let _ = read_spec([content.to_vec()], mut out)?
+    } else if name == VERSION {
+      let entry = stellar.xdr.ScEnvMetaEntry.decode(content) ?? fail refused("the version of the contract cannot be read")
+      let .ScEnvMetaKindInterfaceVersion(version) = entry
+      out.protocol = version.protocol
+    } else if name == NOTES {
+      let k: u64 = 0
+      while k < content.len() {
+        let entry = stellar.xdr.ScMetaEntry.read(content, mut k) ?? fail refused("the notes of the contract cannot be read")
+        let .ScMetaV0(note) = entry
+        out.notes.push(Note { key: text_of(note.key)?, value: text_of(note.val)? })
+      }
+    }
+  }
+  out
+}
+
+fn text_of(bytes: [u8]) -> str fails { Refused } { std.bytes.to_str(bytes) ?? fail refused("a description is no text") }
+
+// Reads descriptions, each entry once. Gives back the bytes of those entries.
+fn read_spec(parts: Vec<Vec<u8>>, mut out: Interface) -> Vec<u8> fails { Refused } {
+  let entries: Vec<u8> = []
+  let known: Vec<Vec<u8>> = []
+  for part in parts {
+    let at: u64 = 0
+    while at < part.len() {
+      let from = at
+      let entry = stellar.xdr.ScSpecEntry.read(part, mut at) ?? fail refused("the description of the contract cannot be read")
+      let bytes = part[from..at].to_vec()
+      if known.contains(bytes) { continue }
+      entries.push_bytes(bytes)
+      known.push(bytes)
+      match move entry {
+        .FunctionV0(f) => out.functions.push(f),
+        .EventV0(e) => out.events.push(e),
+        other => out.types.push(other),
+      }
+    }
+  }
+  entries
+}

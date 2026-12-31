@@ -1,0 +1,97 @@
+namespace stellar.testing
+
+/// What a test of a contract needs around it: the compiler, and the official host.
+pub service Ground {
+  fn build(package: str) -> Vec<u8> fails { Problem }
+
+  fn room() -> u64
+
+  fn start(room: u64, version: u32)
+
+  fn learn(room: u64, code: [u8])
+
+  fn forget(room: u64, name: stellar.apply.Name)
+
+  fn call(
+    room: u64,
+    terms: stellar.apply.Terms,
+    header: stellar.xdr.LedgerHeader,
+    tx: stellar.apply.Tx,
+    scene: stellar.apply.Scene,
+  ) -> stellar.apply.Ran
+
+  fn rehearse(
+    terms: stellar.apply.Terms,
+    header: stellar.xdr.LedgerHeader,
+    tx: stellar.apply.Tx,
+    scene: stellar.apply.Scene,
+    keys: Vec<stellar.xdr.LedgerKey>,
+    consent: stellar.apply.Consent,
+  ) -> stellar.apply.Attempt
+}
+
+pub bundle Local = {
+  std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, Ground.Live
+}
+
+// where contracts are built
+const FOLDER: str = "out/contracts"
+
+pub layer Ground.Live: Ground needs { std.sys.Env, std.sys.Fs, std.sys.Process, stellar.apply.Contracts, stellar.apply.Rehearsals } {
+  fn build(package: str) -> Vec<u8> fails { Problem } {
+    stellar.build.build(package, FOLDER) catch { why => fail Problem { text: why.text } }
+  }
+
+  fn room() -> u64 { stellar.apply.Contracts.room() }
+
+  fn start(room: u64, version: u32) { stellar.apply.Contracts.start(room, version) }
+
+  fn learn(room: u64, code: [u8]) { stellar.apply.Contracts.learn(room, code) }
+
+  fn forget(room: u64, name: stellar.apply.Name) { stellar.apply.Contracts.forget(room, name) }
+
+  fn call(
+    room: u64,
+    terms: stellar.apply.Terms,
+    header: stellar.xdr.LedgerHeader,
+    tx: stellar.apply.Tx,
+    scene: stellar.apply.Scene,
+  ) -> stellar.apply.Ran { stellar.apply.Contracts.call(room, terms, header, tx, scene) }
+
+  fn rehearse(
+    terms: stellar.apply.Terms,
+    header: stellar.xdr.LedgerHeader,
+    tx: stellar.apply.Tx,
+    scene: stellar.apply.Scene,
+    keys: Vec<stellar.xdr.LedgerKey>,
+    consent: stellar.apply.Consent,
+  ) -> stellar.apply.Attempt { stellar.apply.Rehearsals.rehearse(terms, header, tx, scene, keys, consent) }
+}
+
+// the host as the sandbox asks for it
+layer Below: stellar.apply.Contracts, stellar.apply.Rehearsals needs { Ground } {
+  fn room() -> u64 { Ground.room() }
+
+  fn start(room: u64, version: u32) { Ground.start(room, version) }
+
+  fn learn(room: u64, code: [u8]) { Ground.learn(room, code) }
+
+  fn forget(room: u64, name: stellar.apply.Name) { Ground.forget(room, name) }
+
+  fn call(
+    room: u64,
+    terms: stellar.apply.Terms,
+    header: stellar.xdr.LedgerHeader,
+    tx: stellar.apply.Tx,
+    scene: stellar.apply.Scene,
+  ) -> stellar.apply.Ran { Ground.call(room, terms, header, tx, scene) }
+
+  fn rehearse(
+    terms: stellar.apply.Terms,
+    header: stellar.xdr.LedgerHeader,
+    tx: stellar.apply.Tx,
+    scene: stellar.apply.Scene,
+    keys: Vec<stellar.xdr.LedgerKey>,
+    consent: stellar.apply.Consent,
+  ) -> stellar.apply.Attempt { Ground.rehearse(terms, header, tx, scene, keys, consent) }
+}

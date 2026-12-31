@@ -1,0 +1,45 @@
+namespace stellar.wasm
+
+/// The same contract with less code, whatever language it was written in. What it says about
+/// itself to the network and to its users stays as it is, and what compilers note down for each
+/// other goes.
+///
+/// The code counts on what is true for every contract: the ledger gives each call a new
+/// instance, and nobody sees it after that.
+pub fn shrink(contract: [u8]) -> Vec<u8> fails { Refused } {
+  let m = read_module(contract)?
+  check_layout(m)?
+  // some functions of the host read memory, and all of them are taken for one of those
+  for i in 0..m.functions.len() {
+    if m.functions[i].host.clone() is .Some(host) { m.functions[i].host = .Some(HostName { uses_memory: true, ..host }) }
+  }
+  let functions = m.functions.clone()
+  m.exports.retain(|e| is_for_others(e, functions))
+  m.custom.retain(|c| c.name.starts_with("contract"))
+  make_small(mut m)
+  m.data = shorten(m.data)
+  let shares: Vec<Share> = []
+  write_module(m, mut shares)
+}
+
+// Whether the host or a caller can do something with an export. Compilers also tell where the
+// memory of the program ends, and the official library exports a function `_` that does nothing.
+fn is_for_others(e: Export, functions: Vec<Function>) -> bool {
+  match e.kind {
+    .Memory => true,
+    .Function => e.name != "_" || functions[e.index].code.len() > 1,
+    .Table | .Global => false,
+  }
+}
+
+// Whether the parts of the memory are where compilers put them: first the stack, which grows
+// down to zero, and then the data.
+fn check_layout(m: Module) fails { Refused } {
+  let last: u64 = 0
+  let parts = m.data.clone()
+  parts.sort_by(|a, b| a.at.cmp(b.at))
+  for part in parts {
+    if part.at < last { fail refused("two parts of the data are in the same place") }
+    last = part.at + part.bytes.len()
+  }
+}

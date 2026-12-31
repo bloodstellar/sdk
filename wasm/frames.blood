@@ -1,0 +1,142 @@
+namespace stellar.wasm
+
+/// Room in memory that a function takes while it runs: which variable says where it is, and
+/// how many bytes there are.
+@derive(Copy)
+struct Frame { variable: u64, size: u64 }
+
+// how far all of it may reach: the lower half of what the linker sets aside for the stack
+const MOST_ROOM: u64 = 16_384
+
+/// Gives what each function keeps in memory a fixed place there, instead of the next free one
+/// on a stack. Says whether there was any.
+///
+/// The memory of a contract is new for every call of it, and no function of it runs twice at
+/// the same time unless it can call itself. If one can, everything stays as it is.
+fn fix_frames(mut m: Module) -> bool {
+  if !has_stack_first(m) { return false }
+  let reached = reach(m).functions
+  let n = m.functions.len()
+  let frames: Vec<Vec<Frame>> = []
+  for i in 0..n {
+    let own: Vec<Frame> = []
+    if reached[i] && m.functions[i].host is .None {
+      let .Some(found) = frames_of(m.functions[i].code) else { return false }
+      own = found
+    }
+    frames.push(own)
+  }
+  let .Some(order) = callers_first(m, reached) else { return false }
+  let start: Vec<u64> = Vec.filled(n, ARGS + 8 * MOST_ARGS)
+  for f in order {
+    let end = start[f]
+    for frame in frames[f] { end += frame.size }
+    if end > MOST_ROOM { return false }
+    for op in m.functions[f].code { if op.code == CALL { start[op.a] = std.num.max(start[op.a], end) } }
+  }
+  let has_changed = false
+  for f in order {
+    if frames[f].is_empty() { continue }
+    m.functions[f].code = with_places(m.functions[f].code, frames[f], start[f])
+    has_changed = true
+  }
+  has_changed
+}
+
+// Whether the memory begins with the stack, which grows down to zero, and only then come the
+// data. Without a stack there is nothing to place.
+fn has_stack_first(m: Module) -> bool {
+  let stacks = [g.start[0].a for g in m.globals if g.changes && g.type == I32 && g.start.len() == 1 && g.start[0].code == I32_CONST]
+  if stacks.len() != 1 || stacks[0] < MOST_ROOM || stacks[0].popcount() != 1 { return false }
+  m.data.all({ part => part.at >= stacks[0] })
+}
+
+// The frames of a function, and of those that were put inside of it. Nothing if it does
+// anything else with the stack.
+fn frames_of(code: Vec<Op>) -> Option<Vec<Frame>> {
+  let out: Vec<Frame> = []
+  let i: u64 = 0
+  while i < code.len() {
+    if frame_at(code, i) is .Some(frame) {
+      out.push(frame)
+      i += FRAME_START
+    } else if ends_frame(code, i, out) {
+      i += FRAME_END
+    } else {
+      if code[i].code == GLOBAL_GET || code[i].code == GLOBAL_SET { return .None }
+      i += 1
+    }
+  }
+  for frame in out {
+    if code.count({ op => (op.code == LOCAL_SET || op.code == LOCAL_TEE) && op.a == frame.variable }) != 1 { return .None }
+  }
+  .Some(out)
+}
+
+// how many instructions it takes to get the room, and to give it back
+const FRAME_START: u64 = 5
+const FRAME_END: u64 = 4
+
+fn frame_at(code: Vec<Op>, i: u64) -> Option<Frame> {
+  if i + FRAME_START > code.len() { return .None }
+  let (size, variable) = (code[i + 1], code[i + 3])
+  let is_start = code[i].code == GLOBAL_GET && size.code == I32_CONST && code[i + 2].code == I32_SUB && variable.code == LOCAL_TEE &&
+    code[i + 4] == with(GLOBAL_SET, code[i].a)
+  if is_start { .Some(Frame { variable: variable.a, size: size.a }) } else { .None }
+}
+
+fn ends_frame(code: Vec<Op>, i: u64, frames: Vec<Frame>) -> bool {
+  if i + FRAME_END > code.len() || code[i + 3].code != GLOBAL_SET { return false }
+  frames.any({ frame => code[i] == with(LOCAL_GET, frame.variable) && code[i + 1] == i32_const(frame.size) && code[i + 2].code == I32_ADD })
+}
+
+fn with_places(code: Vec<Op>, frames: Vec<Frame>, start: u64) -> Vec<Op> {
+  let out: Vec<Op> = []
+  let i: u64 = 0
+  while i < code.len() {
+    if frame_at(code, i) is .Some(_) {
+      i += FRAME_START
+      continue
+    }
+    if ends_frame(code, i, frames) {
+      i += FRAME_END
+      continue
+    }
+    let op = code[i]
+    let place = start
+    for frame in frames {
+      if op == with(LOCAL_GET, frame.variable) { op = i32_const(place) }
+      place += frame.size
+    }
+    out.push(op)
+    i += 1
+  }
+  out
+}
+
+// All functions that are reached, each behind those that call it. Nothing if one can call
+// itself, or if a call goes through the table.
+fn callers_first(m: Module, reached: Vec<bool>) -> Option<Vec<u64>> {
+  let n = m.functions.len()
+  let waiting: Vec<u64> = Vec.filled(n, 0)
+  let count: u64 = 0
+  for i in 0..n {
+    if !reached[i] || m.functions[i].host is .Some(_) { continue }
+    count += 1
+    for op in m.functions[i].code {
+      if op.code == CALL_INDIRECT { return .None }
+      if op.code == CALL { waiting[op.a] += 1 }
+    }
+  }
+  let out = [i for i in 0..n if reached[i] && m.functions[i].host is .None && waiting[i] == 0]
+  let next: u64 = 0
+  while next < out.len() {
+    for op in m.functions[out[next]].code {
+      if op.code != CALL { continue }
+      waiting[op.a] -= 1
+      if waiting[op.a] == 0 && m.functions[op.a].host is .None { out.push(op.a) }
+    }
+    next += 1
+  }
+  if out.len() == count { .Some(out) } else { .None }
+}

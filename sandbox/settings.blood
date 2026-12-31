@@ -1,0 +1,105 @@
+// Written by tools/settings.py from the ledger of the public network.
+namespace stellar.sandbox
+
+/// What the public network asks of contracts and lets them do, as of ledger
+/// 66_270_205, on 2026-12-30.
+fn public_settings() -> Vec<stellar.xdr.ConfigSettingEntry> {
+  [
+    .ContractMaxSizeBytes(131_072),
+    .ContractComputeV0(stellar.xdr.ConfigSettingContractComputeV0 {
+      ledger_max_instructions: 580_000_000,
+      tx_max_instructions: 400_000_000,
+      fee_rate_per_instructions_increment: 3,
+      tx_memory_limit: 41_943_040,
+    }),
+    .ContractLedgerCostV0(stellar.xdr.ConfigSettingContractLedgerCostV0 {
+      ledger_max_disk_read_entries: 2000,
+      ledger_max_disk_read_bytes: 400_000,
+      ledger_max_write_ledger_entries: 2000,
+      ledger_max_write_bytes: 297_000,
+      tx_max_disk_read_entries: 200,
+      tx_max_disk_read_bytes: 200_000,
+      tx_max_write_ledger_entries: 200,
+      tx_max_write_bytes: 132_096,
+      fee_disk_read_ledger_entry: 781,
+      fee_write_ledger_entry: 1250,
+      fee_disk_read1_kb: 223,
+      soroban_state_target_size_bytes: 3_000_000_000,
+      rent_fee1_kb_soroban_state_size_low: -17_000,
+      rent_fee1_kb_soroban_state_size_high: 10_000,
+      soroban_state_rent_fee_growth_factor: 5000,
+    }),
+    .ContractHistoricalDataV0(stellar.xdr.ConfigSettingContractHistoricalDataV0 {
+      fee_historical1_kb: 2029,
+    }),
+    .ContractEventsV0(stellar.xdr.ConfigSettingContractEventsV0 {
+      tx_max_contract_events_size_bytes: 16_384,
+      fee_contract_events1_kb: 2500,
+    }),
+    .ContractBandwidthV0(stellar.xdr.ConfigSettingContractBandwidthV0 {
+      ledger_max_txs_size_bytes: 864_000,
+      tx_max_size_bytes: 132_096,
+      fee_tx_size1_kb: 203,
+    }),
+    .ContractCostParamsCpuInstructions(prices([
+      (4, 0), (434, 16), (42, 16), (44, 16), (295, 0), (60, 0), (221, 26), (331, 4369), (3636, 7013),
+      (44_420, 0), (706_689, 4229), (417_482, 45_712), (41_142, 634), (1945, 0), (6481, 5943), (711, 0),
+      (2_314_804, 0), (4176, 0), (5771, 0), (4680, 0), (10_293, 0), (2100, 0), (1059, 502),
+      (73_077, 25_410), (0, 540_752), (0, 176_363), (0, 29_989), (0, 1_061_449), (0, 237_336),
+      (0, 328_476), (0, 701_845), (0, 429_383), (0, 28), (43_030, 0), (0, 7556), (0, 10_711), (0, 3300),
+      (0, 0), (0, 23_038), (0, 42_488), (0, 828_974), (0, 297_100), (0, 14), (1882, 0), (3_000_906, 0),
+      (661, 0), (985, 0), (1934, 0), (730_510, 0), (5921, 0), (1_057_822, 0), (92_642, 0), (100_742, 0),
+      (7689, 0), (3_110_211, 0), (2_347_584, 94_135_478), (1_020_885, 0), (2_638_451, 6803),
+      (25_207, 0), (9_836_091, 0), (7_663_880, 298_580_871), (1_856_539, 0), (6_315_452, 7232),
+      (10_558_948, 632_860_943), (1994, 0), (1155, 0), (74, 0), (332, 0), (691, 74_558), (35_421, 0),
+      (344, 0), (476, 0), (904, 0), (2811, 0), (1_706_052, 0), (34_237, 0), (3623, 0), (1_467_330, 0),
+      (5_263_916, 392_472_814), (2052, 0), (1133, 0), (74, 0), (332, 0), (755, 68_930), (33_151, 0),
+      (1_185_193, 41_568_084), (849_110, 0), (1_505_271, 0), (2_625_760, 0), (37_888, 0), (47_691, 0),
+      (66_346, 0), (685_165, 6103), (983_619, 6103), (1_437_210, 6102),
+    ])),
+    .ContractCostParamsMemoryBytes(prices([
+      (0, 0), (16, 128), (0, 0), (0, 0), (0, 0), (0, 0), (242, 384), (0, 384), (0, 0), (0, 0), (0, 0),
+      (132_773, 4903), (69_472, 1217), (14, 0), (0, 0), (0, 0), (181, 0), (99, 0), (99, 0), (99, 0),
+      (99, 0), (99, 0), (0, 0), (17_564, 6457), (0, 47_464), (0, 13_420), (0, 6285), (0, 64_670),
+      (0, 29_074), (0, 48_095), (0, 103_229), (0, 36_394), (0, 257), (70_704, 0), (0, 14_613),
+      (0, 6833), (0, 1025), (0, 0), (0, 129_632), (0, 13_665), (0, 97_637), (0, 9176), (0, 126), (0, 0),
+      (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
+      (109_494, 266_603), (2776, 0), (5896, 0), (0, 0), (0, 0), (219_654, 266_603), (1672, 0),
+      (3960, 0), (2204, 9_340_474), (0, 0), (248, 0), (0, 0), (0, 0), (0, 128), (0, 0), (0, 0), (0, 0),
+      (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (1821, 6_232_546), (0, 0), (312, 0), (0, 0),
+      (0, 0), (0, 0), (0, 0), (73_061, 229_779), (24_656, 0), (43_088, 0), (73_808, 0), (4104, 0),
+      (5128, 0), (7176, 0), (0, 0), (0, 0), (0, 0),
+    ])),
+    .ContractDataKeySizeBytes(250),
+    .ContractDataEntrySizeBytes(65_536),
+    .StateArchival(stellar.xdr.StateArchivalSettings {
+      max_entry_ttl: 3_110_400,
+      min_temporary_ttl: 17_280,
+      min_persistent_ttl: 2_073_600,
+      persistent_rent_rate_denominator: 1215,
+      temp_rent_rate_denominator: 2430,
+      max_entries_to_archive: 1000,
+      live_soroban_state_size_window_sample_size: 30,
+      live_soroban_state_size_window_sample_period: 64,
+      eviction_scan_size: 500_000,
+      starting_eviction_scan_level: 7,
+    }),
+    .LiveSorobanStateSizeWindow([
+      1_712_610_027, 1_712_702_279, 1_712_653_647, 1_712_949_535, 1_713_304_803, 1_713_654_659,
+      1_714_160_119, 1_714_735_571, 1_715_298_467, 1_715_826_511, 1_716_251_135, 1_716_499_795,
+      1_716_349_831, 1_716_355_675, 1_716_484_727, 1_716_480_979, 1_716_895_327, 1_717_392_387,
+      1_717_986_575, 1_718_683_603, 1_719_166_819, 1_720_076_243, 1_720_686_591, 1_721_255_247,
+      1_721_691_287, 1_722_147_023, 1_722_327_319, 1_722_499_915, 1_722_799_891, 1_723_118_319,
+    ]),
+    .ContractLedgerCostExtV0(stellar.xdr.ConfigSettingContractLedgerCostExtV0 {
+      tx_max_footprint_entries: 400,
+      fee_write1_kb: 437,
+    }),
+  ]
+}
+
+fn prices(terms: [(i64, i64)]) -> Vec<stellar.xdr.ContractCostParamEntry> {
+  [
+    stellar.xdr.ContractCostParamEntry { ext: .V0, const_term: once, linear_term: each } for (once, each) in terms
+  ]
+}

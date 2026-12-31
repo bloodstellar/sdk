@@ -1,0 +1,14 @@
+Package {
+  name: "stellar.testing"
+  deps: [
+    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "xdr" } },
+    Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "tx" } },
+    Dep { name: "stellar.apply", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "apply" } },
+    Dep { name: "stellar.host", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "host" }, allow_ffi: true },
+    Dep { name: "stellar.sandbox" },
+    Dep { name: "stellar.values", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "values" } },
+    Dep { name: "stellar.wasm" },
+    Dep { name: "stellar.build", caps: [.Env, .Fs, .Process] },
+  ]
+  caps: [.Env, .Fs, .Process]
+}

@@ -1,0 +1,197 @@
+namespace exercise
+
+/// Does a bit of everything.
+@derive(stellar.sdk.Contract)
+pub service Exercise {
+  fn constructor(owner: stellar.sdk.Address, start: u32)
+
+  fn everything(x: Everything) -> Everything
+
+  /// The same in a different color.
+  fn shape(x: Shape) -> Shape
+
+  fn color(x: Color) -> Color
+
+  fn any(x: stellar.sdk.Val) -> stellar.sdk.Val
+
+  fn nothing()
+
+  fn many(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32, j: u32) -> u64
+
+  /// The quotient of two numbers.
+  fn divide(a: u32, b: u32) -> u32 fails { Trouble }
+
+  fn refuse(why: u32) fails { Trouble }
+
+  /// What an operation makes of two numbers.
+  fn count(operation: u32, a: stellar.sdk.U128, b: stellar.sdk.U128) -> stellar.sdk.U128
+
+  fn count_signed(operation: u32, a: stellar.sdk.I128, b: stellar.sdk.I128) -> stellar.sdk.I128
+
+  fn count_wide(operation: u32, a: stellar.sdk.U256, b: stellar.sdk.U256) -> stellar.sdk.U256
+
+  /// Puts a value, and gives the one that was there.
+  fn keep(where_to: Place, key: stellar.sdk.Symbol, value: Option<u64>) -> Option<u64>
+
+  fn owner() -> stellar.sdk.Address
+
+  fn tell(from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128, what_for: stellar.sdk.String)
+
+  fn agree(who: stellar.sdk.Address, amount: stellar.sdk.I128)
+
+  /// Asks another contract like this one.
+  fn ask(other: stellar.sdk.Address, a: u32, b: u32) -> u32 fails { Trouble }
+
+  fn ask_everything(other: stellar.sdk.Address, x: Everything) -> Everything
+
+  fn hashes(data: stellar.sdk.Bytes) -> stellar.sdk.Vec<stellar.sdk.Bytes32>
+
+  fn check(key: stellar.sdk.Bytes32, message: stellar.sdk.Bytes, signature: stellar.sdk.Bytes64)
+
+  fn lists(x: stellar.sdk.Vec<u32>, y: u32) -> stellar.sdk.Vec<u32>
+
+  fn ledger() -> (u32, u64, stellar.sdk.Bytes32, stellar.sdk.Address)
+}
+
+@derive(stellar.sdk.Value, Copy)
+@stellar.sdk.Value(numbered: true)
+pub enum Place { Temporary, Persistent, Instance }
+
+const OWNER: stellar.sdk.Item<stellar.sdk.Address> = stellar.sdk.Item.instance("Owner")
+const START: stellar.sdk.Item<u32> = stellar.sdk.Item.persistent("StartOfEverything")
+const BRIEFLY: stellar.sdk.Table<stellar.sdk.Symbol, u64> = stellar.sdk.Table.temporary("Briefly")
+const LASTING: stellar.sdk.Table<stellar.sdk.Symbol, u64> = stellar.sdk.Table.persistent("Lasting")
+const WITH_US: stellar.sdk.Table<stellar.sdk.Symbol, u64> = stellar.sdk.Table.instance("WithUs")
+
+pub layer Exercise.Live: Exercise needs { stellar.sdk.OnChain } {
+  fn constructor(owner: stellar.sdk.Address, start: u32) {
+    OWNER.put(owner)
+    START.put(start)
+  }
+
+  fn everything(x: Everything) -> Everything { x }
+
+  fn shape(x: Shape) -> Shape { x }
+
+  fn color(x: Color) -> Color { x }
+
+  fn any(x: stellar.sdk.Val) -> stellar.sdk.Val { x }
+
+  fn nothing() {}
+
+  fn many(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32, j: u32) -> u64 {
+    let sum: u64 = 0
+    for x in [a, b, c, d, e, f, g, h, i, j] { sum = sum * 10 + x.to_u64() }
+    sum
+  }
+
+  fn divide(a: u32, b: u32) -> u32 fails { Trouble } { quotient(a, b)? }
+
+  fn refuse(why: u32) fails { Trouble } {
+    match why {
+      0 => {},
+      1 => fail .ByZero,
+      2 => fail .TooLarge,
+      _ => fail .NotYours,
+    }
+  }
+
+  fn count(operation: u32, a: stellar.sdk.U128, b: stellar.sdk.U128) -> stellar.sdk.U128 {
+    match operation {
+      0 => a.add(b),
+      1 => a.sub(b),
+      2 => a.mul(b),
+      3 => a.div(b),
+      _ => a.rem(b),
+    }
+  }
+
+  fn count_signed(operation: u32, a: stellar.sdk.I128, b: stellar.sdk.I128) -> stellar.sdk.I128 {
+    match operation {
+      0 => a.add(b),
+      1 => a.sub(b),
+      2 => a.mul(b),
+      3 => a.div(b),
+      _ => a.rem(b),
+    }
+  }
+
+  fn count_wide(operation: u32, a: stellar.sdk.U256, b: stellar.sdk.U256) -> stellar.sdk.U256 {
+    match operation {
+      0 => a.add(b),
+      1 => a.sub(b),
+      2 => a.mul(b),
+      3 => a.div(b),
+      _ => a.rem(b),
+    }
+  }
+
+  fn keep(where_to: Place, key: stellar.sdk.Symbol, value: Option<u64>) -> Option<u64> {
+    let table = match where_to {
+      .Temporary => BRIEFLY,
+      .Persistent => LASTING,
+      .Instance => WITH_US,
+    }
+    let before = table.get(key)
+    if value is .Some(new) {
+      table.put(key, new)
+      if !(where_to is .Instance) { table.extend(key, 1_000, 2_000) }
+    } else {
+      table.remove(key)
+    }
+    before
+  }
+
+  fn owner() -> stellar.sdk.Address { OWNER.get() ?? stellar.sdk.Ledger.contract() }
+
+  fn tell(from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128, what_for: stellar.sdk.String) {
+    Paid { from, to, amount, what_for_exactly: what_for }.publish()
+    PieceMoved { piece: stellar.sdk.symbol("knight"), from: 1, to: 18 }.publish()
+    AVeryLongNameOfAnEvent { count: 3 }.publish()
+    Promoted { piece: stellar.sdk.symbol("pawn"), at: 63 }.publish()
+    Nameless { count: 4 }.publish()
+  }
+
+  fn agree(who: stellar.sdk.Address, amount: stellar.sdk.I128) { who.require_auth() }
+
+  fn ask(other: stellar.sdk.Address, a: u32, b: u32) -> u32 fails { Trouble } {
+    provide { Exercise.At(other) } { Exercise.divide(a, b)? }
+  }
+
+  fn ask_everything(other: stellar.sdk.Address, x: Everything) -> Everything {
+    provide { Exercise.At(other) } { Exercise.everything(x) }
+  }
+
+  fn hashes(data: stellar.sdk.Bytes) -> stellar.sdk.Vec<stellar.sdk.Bytes32> {
+    stellar.sdk.Vec.of([stellar.sdk.Crypto.sha256(data), stellar.sdk.Crypto.keccak256(data)])
+  }
+
+  fn check(key: stellar.sdk.Bytes32, message: stellar.sdk.Bytes, signature: stellar.sdk.Bytes64) {
+    stellar.sdk.Crypto.verify_ed25519(key, message, signature)
+  }
+
+  fn lists(x: stellar.sdk.Vec<u32>, y: u32) -> stellar.sdk.Vec<u32> {
+    let out = x
+    out.push(y)
+    out.insert(0, y)
+    if out.contains(y + 1) { out.remove(1) }
+    out
+  }
+
+  fn ledger() -> (u32, u64, stellar.sdk.Bytes32, stellar.sdk.Address) {
+    (stellar.sdk.Ledger.sequence(), stellar.sdk.Ledger.timestamp(), stellar.sdk.Ledger.network(), stellar.sdk.Ledger.contract())
+  }
+}
+
+fn quotient(a: u32, b: u32) -> u32 fails { Trouble } {
+  if b == 0 { fail .ByZero }
+  a / b
+}
+
+@export("contract")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Exercise.Live } { Exercise.call(op, args) }
+}

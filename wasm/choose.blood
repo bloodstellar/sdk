@@ -1,0 +1,336 @@
+namespace stellar.wasm
+
+// The network charges rent for the room that it thinks a contract takes in its memory. These
+// are its prices for that, in 128ths of a byte: next to them the bytes of the file are
+// nearly free.
+const INSTRUCTION_ROOM: u64 = 6457
+const FUNCTION_ROOM: u64 = 47_464
+const IMPORT_ROOM: u64 = 103_229
+const BYTE_ROOM: u64 = 128
+
+fn room_of(f: Function) -> u64 { length_of(f) * INSTRUCTION_ROOM + FUNCTION_ROOM }
+
+/// A function that does one of many things, and is told with a number which, becomes a
+/// function for each of them where that is cheaper. Says whether there was any.
+fn choose(mut m: Module) -> bool {
+  let n = m.functions.len()
+  let is_fixed: Vec<bool> = Vec.filled(n, false)
+  for export in m.exports { if export.kind == .Function { is_fixed[export.index] = true } }
+  for element in m.elements { for f in element.functions { is_fixed[f] = true } }
+  let reached = reach(m).functions
+  let calls: Vec<Vec<Call>> = [[] for _ in 0..n]
+  for i in 0..n {
+    if !reached[i] || m.functions[i].host is .Some(_) { continue }
+    for at in 0..m.functions[i].code.len() {
+      let op = m.functions[i].code[at]
+      if op.code == CALL && m.functions[op.a].host is .None { calls[op.a].push(Call { by: i, at, args: args_of(m, i, at) }) }
+    }
+  }
+  let has_changed = false
+  for f in 0..n {
+    if calls[f].is_empty() { continue }
+    let params = m.types[m.functions[f].type].params.len()
+    for p in 0..params {
+      if !decides(m.functions[f], p) { continue }
+      let given: Vec<Op> = []
+      let others: u64 = 0
+      for call in calls[f] {
+        if number_at(m, call, p) is .Some(op) { if !given.contains(op) { given.push(op) } } else { others += 1 }
+      }
+      let cases = [case_of(m.functions[f], p, op, params) for op in given]
+      let cost: u64 = 0
+      for case in cases { cost += room_of(case) }
+      // no call hands the number over any more
+      let gain = (calls[f].len() - others) * INSTRUCTION_ROOM
+      if others == 0 && !is_fixed[f] { gain += room_of(m.functions[f]) + IMPORT_ROOM * only_for(m, reached, f, cases) }
+      for call in calls[f] { if hands_over(m.functions[call.by]) { gain += room_of(m.functions[call.by]) } }
+      if given.is_empty() || cost >= gain { continue }
+      let first = m.functions.len()
+      m.functions.append_move(cases)
+      for call in calls[f] {
+        if number_at(m, call, p) is .Some(op) { m.functions[call.by].code[call.at].a = first + (given.index_of(op) ?? 0) }
+      }
+      has_changed = true
+      break
+    }
+  }
+  has_changed
+}
+
+// how many functions of the host nobody calls but `f`, and none of its cases
+fn only_for(m: Module, reached: Vec<bool>, f: u64, cases: Vec<Function>) -> u64 {
+  let asked: Vec<u64> = []
+  for op in m.functions[f].code {
+    if op.code == CALL && m.functions[op.a].host is .Some(_) && !asked.contains(op.a) && !cases.any({ case => case.code.contains(op) }) { asked.push(op.a) }
+  }
+  for i in 0..reached.len() {
+    if reached[i] && i != f { asked.retain({ host => !m.functions[i].code.contains(with(CALL, host)) }) }
+  }
+  asked.len()
+}
+
+/// A function that does one of many things loses those that nobody asks it for. Says whether
+/// there were any.
+fn narrow(mut m: Module) -> bool {
+  let n = m.functions.len()
+  let is_fixed: Vec<bool> = Vec.filled(n, false)
+  for export in m.exports { if export.kind == .Function { is_fixed[export.index] = true } }
+  for element in m.elements { for f in element.functions { is_fixed[f] = true } }
+  let reached = reach(m).functions
+  let calls: Vec<Vec<Call>> = [[] for _ in 0..n]
+  for i in 0..n {
+    if !reached[i] || m.functions[i].host is .Some(_) { continue }
+    for at in 0..m.functions[i].code.len() {
+      let op = m.functions[i].code[at]
+      if op.code == CALL && m.functions[op.a].host is .None && !is_fixed[op.a] { calls[op.a].push(Call { by: i, at, args: args_of(m, i, at) }) }
+    }
+  }
+  let has_changed = false
+  for f in 0..n {
+    if calls[f].is_empty() { continue }
+    for p in 0..m.types[m.functions[f].type].params.len() {
+      if !decides(m.functions[f], p) { continue }
+      let given: Vec<Op> = []
+      let is_open = false
+      for call in calls[f] {
+        if number_at(m, call, p) is .Some(op) { if !given.contains(op) { given.push(op) } } else { is_open = true }
+      }
+      if !is_open && forget_others(mut m.functions[f], p, given) { has_changed = true }
+    }
+  }
+  has_changed
+}
+
+// Makes the jumps of a function that depend on parameter `p` ready for the numbers in `given`
+// alone.
+fn forget_others(mut f: Function, p: u64, given: Vec<Op>) -> bool {
+  let has_changed = false
+  for i in 0..f.code.len() {
+    if f.code[i] != with(LOCAL_GET, p) { continue }
+    let end = i + 1
+    while end < std.num.min(i + 5, f.code.len()) && f.code[end].code != BR_IF && f.code[end].code != BR_TABLE { end += 1 }
+    if end == f.code.len() || (f.code[end].code != BR_IF && f.code[end].code != BR_TABLE) { continue }
+    let jump = f.code[end]
+    let results: Vec<u64> = []
+    for number in given {
+      let out: Vec<Op> = []
+      append(mut out, number)
+      for op in f.code[i + 1..end] { append(mut out, op) }
+      if out.len() == 1 && out[0].code == I32_CONST { results.push(low(out[0].a)) }
+    }
+    if results.len() != given.len() { continue }
+    if jump.code == BR_IF {
+      if results.all({ x => (x == 0) == (results[0] == 0) }) {
+        f.code[i] = given[0]
+        has_changed = true
+      }
+      continue
+    }
+    let last = f.tables[jump.a].len() - 1
+    let wanted = [std.num.min(x, last) for x in results]
+    for k in 0..=last {
+      let known = f.tables[jump.a][wanted[0]]
+      if wanted.contains(k) || f.tables[jump.a][k] == known { continue }
+      f.tables[jump.a][k] = known
+      has_changed = true
+    }
+  }
+  has_changed
+}
+
+// Whether all that a function does is to call another one. Without the number it is not needed
+// any more: what called it can call the other one.
+fn hands_over(f: Function) -> bool {
+  let n = f.code.len()
+  if n < 2 || f.code[n - 2].code != CALL { return false }
+  !f.code[..n - 2].any({ op => op.code != LOCAL_GET && op.code != I32_CONST && op.code != I64_CONST })
+}
+
+// whether a function never changes a parameter, and jumps to one place or another for it
+fn decides(f: Function, p: u64) -> bool {
+  let (is_read, is_written) = uses(f, p)
+  if !is_read || is_written { return false }
+  for i in 0..f.code.len() {
+    if f.code[i] != with(LOCAL_GET, p) { continue }
+    for k in i + 1..std.num.min(i + 5, f.code.len()) { if f.code[k].code == BR_IF || f.code[k].code == BR_TABLE { return true } }
+  }
+  false
+}
+
+// the number that a call gives for a parameter, if it is one
+fn number_at(m: Module, call: Call, p: u64) -> Option<Op> {
+  let arg = call.args[p]
+  if !arg.is_plain || arg.end - arg.from != 1 { return .None }
+  let op = m.functions[call.by].code[arg.from]
+  if op.code == I32_CONST || op.code == I64_CONST { .Some(op) } else { .None }
+}
+
+// the function as it is when a parameter is always the same number
+fn case_of(f: Function, p: u64, number: Op, params: u64) -> Function {
+  let out = f.clone()
+  for i in 0..out.code.len() { if out.code[i] == with(LOCAL_GET, p) { out.code[i] = number } }
+  tidy(mut out, params)
+  out
+}
+
+/// Puts what a function does where it is called, if all it does with its parameters is to
+/// begin with them, and if that is cheaper. Says whether there was any.
+fn put_in_place(mut m: Module) -> bool {
+  let n = m.functions.len()
+  let counts: Vec<u64> = Vec.filled(n, 0)
+  let is_fixed: Vec<bool> = Vec.filled(n, false)
+  let reached = reach(m).functions
+  for i in 0..n { if reached[i] { for op in m.functions[i].code { if op.code == CALL { counts[op.a] += 1 } } } }
+  for export in m.exports { if export.kind == .Function { is_fixed[export.index] = true } }
+  for element in m.elements { for f in element.functions { is_fixed[f] = true } }
+  let bodies: Vec<Option<Vec<Op>>> = Vec.filled(n, .None)
+  for f in 0..n {
+    if counts[f] == 0 && !is_fixed[f] { continue }
+    let .Some(body) = plain_body(m, f) else { continue }
+    let gain = if is_fixed[f] { 0 } else { room_of(m.functions[f]) }
+    if counts[f] * body.len() * INSTRUCTION_ROOM <= counts[f] * INSTRUCTION_ROOM + gain { bodies[f] = .Some(body) }
+  }
+  let has_changed = false
+  for i in 0..n {
+    // one after the other, so that nothing is put into what is put elsewhere
+    if bodies[i] is .Some(_) { continue }
+    let code: Vec<Op> = []
+    for op in m.functions[i].code {
+      if op.code == CALL && bodies[op.a] is .Some(body) {
+        code.append_copy(body)
+        has_changed = true
+      } else {
+        code.push(op)
+      }
+    }
+    m.functions[i].code = code
+  }
+  for e in 0..m.exports.len() {
+    let export = m.exports[e].index
+    if m.exports[e].kind != .Function || bodies[export] is .None { continue }
+    // a function that only hands over to another one
+    if bodies[export] is .Some(body) && body.len() == 1 && body[0].code == CALL && m.functions[body[0].a].host is .None {
+      m.exports[e].index = body[0].a
+      has_changed = true
+    }
+  }
+  has_changed
+}
+
+// The code of a function behind its parameters, if it takes them in their order and only
+// once, and has no variables and no jumps.
+fn plain_body(m: Module, f: u64) -> Option<Vec<Op>> {
+  let function = m.functions[f]
+  let count = m.types[function.type].params.len()
+  let code = function.code
+  if function.host is .Some(_) || !function.locals.is_empty() || code.len() < count + 1 { return .None }
+  for i in 0..count { if code[i] != with(LOCAL_GET, i) { return .None } }
+  let body: Vec<Op> = []
+  for op in code[count..code.len() - 1] {
+    match op.code {
+      LOCAL_GET | LOCAL_SET | LOCAL_TEE | BLOCK | LOOP | IF | BR | BR_IF | BR_TABLE | RETURN => return .None,
+      CALL => if op.a == f { return .None },
+      _ => {},
+    }
+    body.push(op)
+  }
+  .Some(body)
+}
+
+/// Puts a function that is called from one place there, with all that it has. Says whether
+/// there was any.
+fn put_inside(mut m: Module) -> bool {
+  let n = m.functions.len()
+  let counts: Vec<u64> = Vec.filled(n, 0)
+  let place: Vec<(u64, u64)> = Vec.filled(n, (0, 0))
+  let reached = reach(m).functions
+  for i in 0..n {
+    if !reached[i] || m.functions[i].host is .Some(_) { continue }
+    for at in 0..m.functions[i].code.len() {
+      let op = m.functions[i].code[at]
+      if op.code != CALL { continue }
+      counts[op.a] += 1
+      place[op.a] = (i, at)
+    }
+  }
+  for export in m.exports { if export.kind == .Function { counts[export.index] = 0 } }
+  for element in m.elements { for f in element.functions { counts[f] = 0 } }
+  let has_changed = false
+  // whose code is not any more what it was when the calls were counted
+  let is_stale: Vec<bool> = Vec.filled(n, false)
+  for f in 0..n {
+    let (by, at) = place[f]
+    if counts[f] != 1 || m.functions[f].host is .Some(_) || by == f || is_stale[f] || is_stale[by] { continue }
+    let type = m.types[m.functions[f].type].clone()
+    let inner = m.functions[f].clone()
+    let call = Call { by, at, args: args_of(m, by, at) }
+    for p in 0..type.params.len() {
+      if number_at(m, call, p) is .Some(op) && !uses(inner, p).1 { inner = case_of(inner, p, op, type.params.len()) }
+    }
+    m.functions[by] = with_inside(m.functions[by], m.types[m.functions[by].type].params.len(), call, inner, type)
+    is_stale[by] = true
+    is_stale[f] = true
+    has_changed = true
+  }
+  has_changed
+}
+
+// `outer` with the code of `inner` in the place of a call
+fn with_inside(outer: Function, param_count: u64, call: Call, inner: Function, type: FuncType) -> Function {
+  let at = call.at
+  let first = param_count + outer.locals.len()
+  let first_table = outer.tables.len()
+  let count = type.params.len()
+  let out = Function { code: [], ..outer.clone() }
+  out.locals.append_copy(type.params)
+  out.locals.append_copy(inner.locals)
+  out.tables.append_cloned(inner.tables)
+  if call.args.all({ arg => arg.end > arg.from }) {
+    out.code.append_copy(outer.code[..if count == 0 { at } else { call.args[0].from }].to_vec())
+    for i in 0..count {
+      out.code.append_copy(outer.code[call.args[i].from..call.args[i].end].to_vec())
+      out.code.push(with(LOCAL_SET, first + i))
+    }
+  } else {
+    out.code.append_copy(outer.code[..at].to_vec())
+    for i in 0..count { out.code.push(with(LOCAL_SET, first + count - 1 - i)) }
+  }
+  if is_repeated(outer.code, at) {
+    // its variables are zero each time
+    for i in 0..inner.locals.len() {
+      out.code.push(if inner.locals[i] == I32 { i32_const(0) } else { i64_const(0) })
+      out.code.push(with(LOCAL_SET, first + count + i))
+    }
+  }
+  // what leaves the function leaves this block
+  out.code.push(with(BLOCK, if type.results.is_empty() { NO_VALUE } else if type.results[0] == I32 { I32_VALUE } else { I64_VALUE }))
+  let depth: u64 = 0
+  for op in inner.code {
+    match op.code {
+      BLOCK | LOOP | IF => depth += 1,
+      END => depth = depth.saturating_sub(1),
+      _ => {},
+    }
+    out.code.push(match op.code {
+      LOCAL_GET | LOCAL_SET | LOCAL_TEE => with(op.code, first + op.a),
+      BR_TABLE => with(BR_TABLE, first_table + op.a),
+      RETURN => with(BR, depth),
+      _ => op,
+    })
+  }
+  out.code.append_copy(outer.code[at + 1..].to_vec())
+  out
+}
+
+// whether a loop goes over a place of the code
+fn is_repeated(code: Vec<Op>, at: u64) -> bool {
+  let open: Vec<u64> = []
+  for op in code[..at] {
+    match op.code {
+      BLOCK | LOOP | IF => open.push(op.code),
+      END => { let _ = open.try_pop() },
+      _ => {},
+    }
+  }
+  open.contains(LOOP)
+}

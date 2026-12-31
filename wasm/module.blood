@@ -1,0 +1,396 @@
+namespace stellar.wasm
+
+/// Why a file was refused.
+@derive(Show)
+pub struct Refused { pub reason: str }
+
+/// A WebAssembly file in parts, as far as contracts use the format.
+struct Module {
+  types: Vec<FuncType>
+  // those of the host too: a call names the place in this list
+  functions: Vec<Function>
+  table: Option<Limits>
+  memory: Option<Limits>
+  globals: Vec<Global>
+  exports: Vec<Export>
+  elements: Vec<Element>
+  data: Vec<Data>
+  custom: Vec<Custom>
+}
+
+@derive(Eq)
+struct FuncType { params: Vec<u8>, results: Vec<u8> }
+
+struct Function {
+  // what the source calls it, if the file says so
+  name: str
+  // the place in the list of types
+  type: u64
+  host: Option<HostName>
+  // the type of each local variable behind the parameters
+  locals: Vec<u8>
+  code: Vec<Op>
+  // where the `br_table` instructions go, each with its default last
+  tables: Vec<Vec<u64>>
+}
+
+@derive(Eq)
+struct HostName {
+  module: str
+  name: str
+  // it is told where in memory something is
+  uses_memory: bool
+}
+
+/// One instruction. What `a` and `b` are depends on the code: a number, an index, or the
+/// alignment and the offset of an access to memory.
+@derive(Copy, Eq)
+struct Op { code: u64, a: u64, b: u64 }
+
+@derive(Copy)
+struct Limits { least: u64, most: Option<u64> }
+
+struct Global { type: u8, changes: bool, start: Vec<Op> }
+
+struct Export { name: str, kind: ExportKind, index: u64 }
+
+@derive(Copy, Eq)
+enum ExportKind { Function, Table, Memory, Global }
+
+struct Element { at: u64, functions: Vec<u64> }
+
+struct Data { at: u64, bytes: Vec<u8> }
+
+struct Custom { name: str, bytes: Vec<u8> }
+
+const MAGIC: [u8; 8] = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+
+const I32: u8 = 0x7F
+const I64: u8 = 0x7E
+
+const UNREACHABLE: u64 = 0x00
+const NOP: u64 = 0x01
+const BLOCK: u64 = 0x02
+const LOOP: u64 = 0x03
+const IF: u64 = 0x04
+const ELSE: u64 = 0x05
+const END: u64 = 0x0B
+const BR: u64 = 0x0C
+const BR_IF: u64 = 0x0D
+const BR_TABLE: u64 = 0x0E
+const RETURN: u64 = 0x0F
+const CALL: u64 = 0x10
+const CALL_INDIRECT: u64 = 0x11
+const DROP: u64 = 0x1A
+const SELECT: u64 = 0x1B
+const LOCAL_GET: u64 = 0x20
+const LOCAL_SET: u64 = 0x21
+const LOCAL_TEE: u64 = 0x22
+const GLOBAL_GET: u64 = 0x23
+const GLOBAL_SET: u64 = 0x24
+const I32_LOAD: u64 = 0x28
+const I64_LOAD: u64 = 0x29
+const LAST_LOAD: u64 = 0x35
+const I32_STORE: u64 = 0x36
+const I64_STORE: u64 = 0x37
+const LAST_STORE: u64 = 0x3E
+const MEMORY_SIZE: u64 = 0x3F
+const MEMORY_GROW: u64 = 0x40
+const I32_CONST: u64 = 0x41
+const I64_CONST: u64 = 0x42
+const I32_EQZ: u64 = 0x45
+const I32_EQ: u64 = 0x46
+const I64_EQZ: u64 = 0x50
+const I64_EQ: u64 = 0x51
+const I64_GE_U: u64 = 0x5A
+const I32_ADD: u64 = 0x6A
+const I32_SUB: u64 = 0x6B
+const I32_AND: u64 = 0x71
+const I32_SHR_U: u64 = 0x76
+const I32_SHL: u64 = 0x74
+const I64_OR: u64 = 0x84
+const I64_SHL: u64 = 0x86
+const I32_WRAP_I64: u64 = 0xA7
+const I64_EXTEND_I32_U: u64 = 0xAD
+const LAST_SIMPLE: u64 = 0xC4
+
+// the type of a block that leaves nothing behind
+const NO_VALUE: u64 = 0xFFFFFFFFFFFFFFC0
+const I32_VALUE: u64 = 0xFFFFFFFFFFFFFFFF
+const I64_VALUE: u64 = 0xFFFFFFFFFFFFFFFE
+
+// instructions of two bytes: the first is 0xFC, the second is added here
+const LONG: u64 = 0xFC00
+const MEMORY_COPY: u64 = 0xFC0A
+const MEMORY_FILL: u64 = 0xFC0B
+
+fn bare(code: u64) -> Op { Op { code, a: 0, b: 0 } }
+
+fn with(code: u64, a: u64) -> Op { Op { code, a, b: 0 } }
+
+fn i32_const(x: u64) -> Op { with(I32_CONST, x.cast_signed().to_i32().to_i64().cast_unsigned()) }
+
+fn i64_const(x: u64) -> Op { with(I64_CONST, x) }
+
+fn refused(reason: str) -> Refused { Refused { reason: reason.clone() } }
+
+fn byte(src: [u8], mut at: u64) -> u8 fails { Refused } {
+  if at >= src.len() { fail refused("the file ends too early") }
+  at += 1
+  src[at - 1]
+}
+
+fn number(src: [u8], mut at: u64) -> u64 fails { Refused } {
+  let x: u64 = 0
+  for i in 0..5 {
+    let b = byte(src, mut at)?.to_u64()
+    x |= (b & 0x7F) << (7 * i)
+    if b < 0x80 { return x }
+  }
+  fail refused("a number is too long")
+}
+
+fn signed(src: [u8], mut at: u64) -> u64 fails { Refused } {
+  let x: u64 = 0
+  for i in 0..10 {
+    let b = byte(src, mut at)?.to_u64()
+    let shift = 7 * i
+    x |= (b & 0x7F) << shift
+    if b < 0x80 {
+      if shift + 7 < 64 && b & 0x40 != 0 { x |= std.u64.MAX << (shift + 7) }
+      return x
+    }
+  }
+  fail refused("a number is too long")
+}
+
+fn part(src: [u8], mut at: u64) -> [u8] from { src } fails { Refused } {
+  let n = number(src, mut at)?
+  if n > src.len() - at { fail refused("the file ends too early") }
+  at += n
+  src[at - n..at]
+}
+
+fn name_of(src: [u8], mut at: u64) -> str fails { Refused } {
+  let bytes = part(src, mut at)?
+  std.bytes.to_str(bytes) ?? fail refused("a name is no text")
+}
+
+/// Reads a file. Everything that a contract cannot have is refused.
+fn read_module(src: [u8]) -> Module fails { Refused } {
+  if src.len() < MAGIC.len() || src[..MAGIC.len()] != MAGIC { fail refused("this is no WebAssembly file") }
+  let m = Module {
+    types: [],
+    functions: [],
+    table: .None,
+    memory: .None,
+    globals: [],
+    exports: [],
+    elements: [],
+    data: [],
+    custom: [],
+  }
+  let own: Vec<u64> = []
+  let at = MAGIC.len()
+  while at < src.len() {
+    let id = byte(src, mut at)?
+    let body = part(src, mut at)?
+    let i: u64 = 0
+    match id {
+      0 => {
+        let name = name_of(body, mut i)?
+        m.custom.push(Custom { name, bytes: body[i..].to_vec() })
+      },
+      1 => for _ in 0..number(body, mut i)? { m.types.push(read_type(body, mut i)?) },
+      2 => for _ in 0..number(body, mut i)? { m.functions.push(read_import(body, mut i)?) },
+      3 => for _ in 0..number(body, mut i)? { own.push(number(body, mut i)?) },
+      4 => for _ in 0..number(body, mut i)? {
+        if byte(body, mut i)? != 0x70 { fail refused("a table of something else than functions") }
+        m.table = .Some(read_limits(body, mut i)?)
+      },
+      5 => for _ in 0..number(body, mut i)? { m.memory = .Some(read_limits(body, mut i)?) },
+      6 => for _ in 0..number(body, mut i)? {
+        let type = byte(body, mut i)?
+        let changes = byte(body, mut i)? == 1
+        m.globals.push(Global { type, changes, start: read_start(body, mut i)? })
+      },
+      7 => for _ in 0..number(body, mut i)? { m.exports.push(read_export(body, mut i)?) },
+      8 => fail refused("a contract cannot have a function that starts by itself"),
+      9 => for _ in 0..number(body, mut i)? { m.elements.push(read_element(body, mut i)?) },
+      10 => {
+        if number(body, mut i)? != own.len() { fail refused("the file has functions without code") }
+        for type in own {
+          let code = part(body, mut i)?
+          m.functions.push(read_function(code, type)?)
+        }
+      },
+      11 => for _ in 0..number(body, mut i)? { m.data.push(read_data(body, mut i)?) },
+      12 => {},
+      _ => fail refused("a section of an unknown kind: $id"),
+    }
+  }
+  for custom in m.custom { if custom.name == NAMES { read_names(custom.bytes, mut m.functions)? } }
+  for f in m.functions {
+    if f.type >= m.types.len() { fail refused("a function of an unknown type") }
+    for op in f.code {
+      let known = match op.code {
+        CALL => m.functions.len(),
+        CALL_INDIRECT => m.types.len(),
+        GLOBAL_GET | GLOBAL_SET => m.globals.len(),
+        _ => continue,
+      }
+      if op.a >= known { fail refused("an instruction names something that is not there") }
+    }
+  }
+  m
+}
+
+const NAMES: str = "name"
+
+// the part of the names that is about functions
+const FUNCTION_NAMES: u8 = 1
+
+fn read_names(src: [u8], mut functions: Vec<Function>) fails { Refused } {
+  let at: u64 = 0
+  while at < src.len() {
+    let id = byte(src, mut at)?
+    let body = part(src, mut at)?
+    if id != FUNCTION_NAMES { continue }
+    let i: u64 = 0
+    for _ in 0..number(body, mut i)? {
+      let place = number(body, mut i)?
+      let name = name_of(body, mut i)?
+      if place < functions.len() { functions[place].name = name }
+    }
+  }
+}
+
+fn read_type(src: [u8], mut at: u64) -> FuncType fails { Refused } {
+  if byte(src, mut at)? != 0x60 { fail refused("a type that is no function") }
+  let params = part(src, mut at)?.to_vec()
+  FuncType { params, results: part(src, mut at)?.to_vec() }
+}
+
+fn read_import(src: [u8], mut at: u64) -> Function fails { Refused } {
+  let module = name_of(src, mut at)?
+  let name = name_of(src, mut at)?
+  if byte(src, mut at)? != 0 { fail refused("`$module.$name` is no function: a contract gets nothing else from outside") }
+  let type = number(src, mut at)?
+  Function { type, host: .Some(HostName { module, name, uses_memory: false }), locals: [], code: [], tables: [], name: "" }
+}
+
+fn read_limits(src: [u8], mut at: u64) -> Limits fails { Refused } {
+  let kind = byte(src, mut at)?
+  if kind > 1 { fail refused("a memory that is shared or has more than 32 bits") }
+  let least = number(src, mut at)?
+  Limits { least, most: if kind == 1 { .Some(number(src, mut at)?) } else { .None } }
+}
+
+fn read_start(src: [u8], mut at: u64) -> Vec<Op> fails { Refused } {
+  let code: Vec<Op> = []
+  loop {
+    let next = read_op(src, mut at)?
+    if next.code == END { return code }
+    let is_plain = next.code == I32_CONST || next.code == I64_CONST || next.code == GLOBAL_GET
+    if !is_plain || !code.is_empty() { fail refused("a start value that has to be worked out") }
+    code.push(next)
+  }
+}
+
+fn read_export(src: [u8], mut at: u64) -> Export fails { Refused } {
+  let name = name_of(src, mut at)?
+  let kind: ExportKind = match byte(src, mut at)? {
+    0 => .Function,
+    1 => .Table,
+    2 => .Memory,
+    3 => .Global,
+    _ => fail refused("`$name` is of an unknown kind"),
+  }
+  Export { name, kind, index: number(src, mut at)? }
+}
+
+// where a segment goes: only fixed places
+fn read_place(src: [u8], mut at: u64) -> u64 fails { Refused } {
+  let start = read_start(src, mut at)?
+  if start.len() != 1 || start[0].code != I32_CONST { fail refused("a segment without a fixed place") }
+  start[0].a & 0xFFFFFFFF
+}
+
+fn read_element(src: [u8], mut at: u64) -> Element fails { Refused } {
+  if number(src, mut at)? != 0 { fail refused("a table that is filled in an unknown way") }
+  let place = read_place(src, mut at)?
+  let functions: Vec<u64> = []
+  for _ in 0..number(src, mut at)? { functions.push(number(src, mut at)?) }
+  Element { at: place, functions }
+}
+
+fn read_data(src: [u8], mut at: u64) -> Data fails { Refused } {
+  if number(src, mut at)? != 0 { fail refused("data without a fixed place") }
+  let place = read_place(src, mut at)?
+  Data { at: place, bytes: part(src, mut at)?.to_vec() }
+}
+
+fn read_function(src: [u8], type: u64) -> Function fails { Refused } {
+  let at: u64 = 0
+  let locals: Vec<u8> = []
+  for _ in 0..number(src, mut at)? {
+    let count = number(src, mut at)?
+    if count + locals.len() > MOST_LOCALS { fail refused("a function has too many variables") }
+    let kind = byte(src, mut at)?
+    for _ in 0..count { locals.push(kind) }
+  }
+  let f = Function { name: "", type, host: .None, locals, code: [], tables: [] }
+  while at < src.len() {
+    let next = read_op(src, mut at)?
+    if next.code == BR_TABLE {
+      let targets: Vec<u64> = []
+      for _ in 0..next.a + 1 { targets.push(number(src, mut at)?) }
+      f.code.push(with(BR_TABLE, f.tables.len()))
+      f.tables.push(targets)
+    } else {
+      f.code.push(next)
+    }
+  }
+  if f.code.is_empty() || f.code[f.code.len() - 1].code != END { fail refused("a function has no end") }
+  f
+}
+
+const MOST_LOCALS: u64 = 50000
+
+// for `br_table` only the number of targets, which stand behind it
+fn read_op(src: [u8], mut at: u64) -> Op fails { Refused } {
+  let code = byte(src, mut at)?.to_u64()
+  match code {
+    BLOCK | LOOP | IF | I32_CONST | I64_CONST => with(code, signed(src, mut at)?),
+    BR | BR_IF | BR_TABLE | CALL | LOCAL_GET | LOCAL_SET | LOCAL_TEE | GLOBAL_GET | GLOBAL_SET | MEMORY_SIZE | MEMORY_GROW => {
+      with(code, number(src, mut at)?)
+    },
+    CALL_INDIRECT => {
+      let type = number(src, mut at)?
+      Op { code, a: type, b: number(src, mut at)? }
+    },
+    UNREACHABLE | NOP | ELSE | END | RETURN | DROP | SELECT => bare(code),
+    0xFC => {
+      let kind = LONG + number(src, mut at)?
+      match kind {
+        MEMORY_COPY => {
+          let to = number(src, mut at)?
+          Op { code: kind, a: to, b: number(src, mut at)? }
+        },
+        MEMORY_FILL => with(kind, number(src, mut at)?),
+        _ => fail refused("an instruction that contracts cannot use: 252 ${kind - LONG}"),
+      }
+    },
+    _ => {
+      if is_access(code) {
+        let align = number(src, mut at)?
+        return Op { code, a: align, b: number(src, mut at)? }
+      }
+      if code < I32_EQZ || code > LAST_SIMPLE { fail refused("an instruction that contracts cannot use: $code") }
+      bare(code)
+    },
+  }
+}
+
+/// Reads or writes memory at a place that it is given.
+fn is_access(code: u64) -> bool { code >= I32_LOAD && code <= LAST_STORE }

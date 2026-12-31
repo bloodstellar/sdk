@@ -1,0 +1,612 @@
+// Written by tools/tuples.py.
+namespace stellar.sdk
+
+impl<A: Value, B: Value> Value for (A, B) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 2] = [0; 2]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(2)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value> Value for (A, B, C) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 3] = [0; 3]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(3)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value> Value for (A, B, C, D) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 4] = [0; 4]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(4)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value> Value for (A, B, C, D, E) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 5] = [0; 5]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(5)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value> Value for (A, B, C, D, E, F) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 6] = [0; 6]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(6)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value, G: Value> Value for (A, B, C, D, E, F, G) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+      x.6.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 7] = [0; 7]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+      Value.from_val<G>(Val { bits: words[6] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(7)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+    Value.describe<G>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value, G: Value, H: Value> Value for (A, B, C, D, E, F, G, H) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+      x.6.to_val(ask, fill).bits,
+      x.7.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 8] = [0; 8]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+      Value.from_val<G>(Val { bits: words[6] }, ask, fill),
+      Value.from_val<H>(Val { bits: words[7] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(8)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+    Value.describe<G>(mut s)
+    Value.describe<H>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value, G: Value, H: Value, I: Value> Value for (A, B, C, D, E, F, G, H, I) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+      x.6.to_val(ask, fill).bits,
+      x.7.to_val(ask, fill).bits,
+      x.8.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 9] = [0; 9]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+      Value.from_val<G>(Val { bits: words[6] }, ask, fill),
+      Value.from_val<H>(Val { bits: words[7] }, ask, fill),
+      Value.from_val<I>(Val { bits: words[8] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(9)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+    Value.describe<G>(mut s)
+    Value.describe<H>(mut s)
+    Value.describe<I>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value, G: Value, H: Value, I: Value, J: Value> Value for (A, B, C, D, E, F, G, H, I, J) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+      x.6.to_val(ask, fill).bits,
+      x.7.to_val(ask, fill).bits,
+      x.8.to_val(ask, fill).bits,
+      x.9.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 10] = [0; 10]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+      Value.from_val<G>(Val { bits: words[6] }, ask, fill),
+      Value.from_val<H>(Val { bits: words[7] }, ask, fill),
+      Value.from_val<I>(Val { bits: words[8] }, ask, fill),
+      Value.from_val<J>(Val { bits: words[9] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(10)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+    Value.describe<G>(mut s)
+    Value.describe<H>(mut s)
+    Value.describe<I>(mut s)
+    Value.describe<J>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value, G: Value, H: Value, I: Value, J: Value, K: Value> Value for (A, B, C, D, E, F, G, H, I, J, K) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+      x.6.to_val(ask, fill).bits,
+      x.7.to_val(ask, fill).bits,
+      x.8.to_val(ask, fill).bits,
+      x.9.to_val(ask, fill).bits,
+      x.10.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 11] = [0; 11]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+      Value.from_val<G>(Val { bits: words[6] }, ask, fill),
+      Value.from_val<H>(Val { bits: words[7] }, ask, fill),
+      Value.from_val<I>(Val { bits: words[8] }, ask, fill),
+      Value.from_val<J>(Val { bits: words[9] }, ask, fill),
+      Value.from_val<K>(Val { bits: words[10] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(11)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+    Value.describe<G>(mut s)
+    Value.describe<H>(mut s)
+    Value.describe<I>(mut s)
+    Value.describe<J>(mut s)
+    Value.describe<K>(mut s)
+  }
+}
+
+impl<A: Value, B: Value, C: Value, D: Value, E: Value, F: Value, G: Value, H: Value, I: Value, J: Value, K: Value, L: Value> Value for (A, B, C, D, E, F, G, H, I, J, K, L) {
+  fn to_val(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x.0.to_val(ask, fill).bits,
+      x.1.to_val(ask, fill).bits,
+      x.2.to_val(ask, fill).bits,
+      x.3.to_val(ask, fill).bits,
+      x.4.to_val(ask, fill).bits,
+      x.5.to_val(ask, fill).bits,
+      x.6.to_val(ask, fill).bits,
+      x.7.to_val(ask, fill).bits,
+      x.8.to_val(ask, fill).bits,
+      x.9.to_val(ask, fill).bits,
+      x.10.to_val(ask, fill).bits,
+      x.11.to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+  fn from_val(v: Val, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Self {
+    let words: [u64; 12] = [0; 12]
+    items(v, mut words, fill)
+    (
+      Value.from_val<A>(Val { bits: words[0] }, ask, fill),
+      Value.from_val<B>(Val { bits: words[1] }, ask, fill),
+      Value.from_val<C>(Val { bits: words[2] }, ask, fill),
+      Value.from_val<D>(Val { bits: words[3] }, ask, fill),
+      Value.from_val<E>(Val { bits: words[4] }, ask, fill),
+      Value.from_val<F>(Val { bits: words[5] }, ask, fill),
+      Value.from_val<G>(Val { bits: words[6] }, ask, fill),
+      Value.from_val<H>(Val { bits: words[7] }, ask, fill),
+      Value.from_val<I>(Val { bits: words[8] }, ask, fill),
+      Value.from_val<J>(Val { bits: words[9] }, ask, fill),
+      Value.from_val<K>(Val { bits: words[10] }, ask, fill),
+      Value.from_val<L>(Val { bits: words[11] }, ask, fill),
+    )
+  }
+  fn fits(v: Val, ask: (Ask, u64, u64) -> u64) -> bool { v.kind() == LARGE_VEC }
+  fn is_object() -> bool { true }
+  fn describe(mut s: Spec) {
+    s.tuple(12)
+    Value.describe<A>(mut s)
+    Value.describe<B>(mut s)
+    Value.describe<C>(mut s)
+    Value.describe<D>(mut s)
+    Value.describe<E>(mut s)
+    Value.describe<F>(mut s)
+    Value.describe<G>(mut s)
+    Value.describe<H>(mut s)
+    Value.describe<I>(mut s)
+    Value.describe<J>(mut s)
+    Value.describe<K>(mut s)
+    Value.describe<L>(mut s)
+  }
+}
+
+/// Values of the same type, up to 12 of them, for `Vec.of`.
+pub trait Several<T> {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val
+}
+
+impl<T: Value> Several<T> for [T; 1] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [x[0].to_val(ask, fill).bits]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 2] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [x[0].to_val(ask, fill).bits, x[1].to_val(ask, fill).bits]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 3] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [x[0].to_val(ask, fill).bits, x[1].to_val(ask, fill).bits, x[2].to_val(ask, fill).bits]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 4] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 5] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 6] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 7] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+      x[6].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 8] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+      x[6].to_val(ask, fill).bits,
+      x[7].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 9] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+      x[6].to_val(ask, fill).bits,
+      x[7].to_val(ask, fill).bits,
+      x[8].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 10] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+      x[6].to_val(ask, fill).bits,
+      x[7].to_val(ask, fill).bits,
+      x[8].to_val(ask, fill).bits,
+      x[9].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 11] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+      x[6].to_val(ask, fill).bits,
+      x[7].to_val(ask, fill).bits,
+      x[8].to_val(ask, fill).bits,
+      x[9].to_val(ask, fill).bits,
+      x[10].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}
+
+impl<T: Value> Several<T> for [T; 12] {
+  fn together(x: Self, ask: (Ask, u64, u64) -> u64, fill: (Fill, [u8], mut [u64]) -> u64) -> Val {
+    let words = [
+      x[0].to_val(ask, fill).bits,
+      x[1].to_val(ask, fill).bits,
+      x[2].to_val(ask, fill).bits,
+      x[3].to_val(ask, fill).bits,
+      x[4].to_val(ask, fill).bits,
+      x[5].to_val(ask, fill).bits,
+      x[6].to_val(ask, fill).bits,
+      x[7].to_val(ask, fill).bits,
+      x[8].to_val(ask, fill).bits,
+      x[9].to_val(ask, fill).bits,
+      x[10].to_val(ask, fill).bits,
+      x[11].to_val(ask, fill).bits,
+    ]
+    list(mut words, fill)
+  }
+}

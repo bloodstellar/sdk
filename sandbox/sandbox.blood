@@ -1,0 +1,552 @@
+namespace stellar.sandbox
+
+/// A Stellar network in memory. It closes a ledger for each thing that it is asked to do,
+/// runs contracts with the official host, and takes the prices of the public network.
+pub struct Sandbox {
+  pub ledger: stellar.apply.Ledger
+  priv buckets: stellar.buckets.Buckets
+  priv contracts: u64
+  // what the clock says that the network goes by, if it does, and how many seconds the
+  // network is ahead of that one
+  priv now: Option<u64> = .None
+  priv ahead: u64 = 0
+  // what went into the last ledger, in which order it ran, and what came of it
+  set: stellar.xdr.GeneralizedTransactionSet
+  order: Vec<stellar.apply.Tx> = []
+  results: Vec<stellar.xdr.TransactionResultPair> = []
+}
+
+/// Something is wrong with what the sandbox was asked for.
+@derive(Show)
+pub struct Problem { pub text: str }
+
+/// A contract, or the machine that runs it, ended a call.
+pub struct Refusal {
+  pub error: stellar.xdr.ScError
+  /// What the contracts reported until then.
+  pub seen: Vec<stellar.xdr.DiagnosticEvent>
+}
+
+pub struct Outcome {
+  pub value: stellar.xdr.ScVal
+  pub events: Vec<stellar.xdr.ContractEvent>
+  /// What the contracts reported on the way.
+  pub seen: Vec<stellar.xdr.DiagnosticEvent>
+  pub resources: stellar.xdr.SorobanResources
+  /// What the transaction paid, in stroops.
+  pub fee: i64
+}
+
+/// What the network is called. Programs know this name as that of a network on the own computer.
+pub const PASSPHRASE: str = "Standalone Network ; February 2017"
+
+/// The name of the network in hashes, and the secret key of its first account.
+pub fn network_id() -> [u8; 32] { std.crypto.sha256(PASSPHRASE) }
+
+const STROOPS: i64 = 10_000_000
+const START_BALANCE: i64 = 10_000 * STROOPS
+
+/// What a transaction pays, in stroops, to get into a ledger.
+pub const INCLUSION_FEE: i64 = 100
+
+const LEDGER_SECONDS: u64 = 5
+const START_TIME: u64 = 1_750_000_000
+
+// how long a permission may be used
+const PERMISSION_LEDGERS: u32 = 100
+
+/// A network with version `version` of the protocol, 20 or later.
+pub fn Sandbox.new(version: u32) -> Sandbox needs { stellar.apply.Contracts } fails { Problem } {
+  let (ledger, buckets) = stellar.apply.genesis(network_id()) catch { why => fail broken(why) }
+  let s = Sandbox { ledger, buckets, contracts: 0, set: as_set(version, [0; 32], []) }
+  let raw: Vec<u8> = []
+  stellar.xdr.LedgerUpgrade.write(.Version(version), mut raw)
+  let _ = s.close([raw], [])?
+  if s.ledger.header.ledger_version != version || version < 20 { fail Problem { text: "there is no version $version with contracts" } }
+  for setting in public_settings() {
+    // older versions do not know all prices
+    let is_known = version == stellar.apply.NEWEST || !(setting is .ContractCostParamsCpuInstructions(_) || setting is .ContractCostParamsMemoryBytes(_))
+    if is_known && (version >= 23 || !(setting is .ContractLedgerCostExtV0(_))) { s.set(without_samples(setting))? }
+  }
+  s.ledger.settle()
+  s
+}
+
+// What things cost depends on how much is in the ledger. It counts as as much as on the public
+// network for good, as the little that is here would make everything cheaper.
+fn without_samples(setting: stellar.xdr.ConfigSettingEntry) -> stellar.xdr.ConfigSettingEntry {
+  let .StateArchival(archival) = setting else { return setting.clone() }
+  .StateArchival(stellar.xdr.StateArchivalSettings { live_soroban_state_size_window_sample_period: std.u32.MAX, ..archival })
+}
+
+/// Changes a setting of the network, without a vote.
+pub fn Sandbox.set(mut s: Sandbox, setting: stellar.xdr.ConfigSettingEntry) fails { Problem } {
+  let entry = stellar.xdr.LedgerEntry { last_modified_ledger_seq: s.ledger.header.ledger_seq, data: .ConfigSetting(setting.clone()), ext: .V0 }
+  s.ledger.put(entry) catch { why => fail unwritable(why) }
+}
+
+fn broken(why: stellar.apply.Error) -> Problem {
+  let .Broken(text) = why
+  Problem { text: text.clone() }
+}
+
+fn unwritable(why: stellar.xdr.Error) -> Problem { Problem { text: "something has no wire form: $why" } }
+
+/// Someone whose key comes from a name.
+pub fn person(name: str) -> stellar.tx.Key { stellar.tx.Key { secret: std.crypto.sha256(name) } }
+
+/// Gives someone an account with 10,000 lumens.
+pub fn Sandbox.fund(mut s: Sandbox, who: stellar.tx.Key) needs { stellar.apply.Contracts } fails { Problem } {
+  let tx = s.draft(first(), .CreateAccount(stellar.xdr.CreateAccountOp { destination: who.id(), starting_balance: START_BALANCE }))?
+  let result = s.submit(first().seal(network_id(), tx) catch { why => fail unwritable(why) })?
+  if !(result.result is .TxSuccess(_)) { fail Problem { text: "the account is there already" } }
+}
+
+// the account that every network begins with, which has all lumens
+fn first() -> stellar.tx.Key { stellar.tx.Key { secret: network_id() } }
+
+/// A transaction of the first account of the network that gives an account what it lacks of
+/// 10,000 lumens, and a contract 10,000 more. Nothing if the account has as many.
+pub fn Sandbox.gift(s: Sandbox, who: stellar.xdr.ScAddress) -> Option<stellar.xdr.TransactionEnvelope> needs { stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let body: stellar.xdr.OperationBody = match who {
+    .Account(id) => {
+      let found = s.ledger.read(.Account(stellar.xdr.LedgerKeyAccount { account_id: id })) catch { why => fail unwritable(why) }
+      if found is .Some(entry) && entry.data is .Account(account) {
+        if account.balance >= START_BALANCE { return .None }
+        .Payment(stellar.xdr.PaymentOp { destination: to_account(id), asset: .Native, amount: START_BALANCE - account.balance })
+      } else {
+        .CreateAccount(stellar.xdr.CreateAccountOp { destination: id, starting_balance: START_BALANCE })
+      }
+    },
+    .Contract(_) => {
+      let args: Vec<stellar.xdr.ScVal> = [.Address(first().address()), .Address(who), .I128(stellar.xdr.Int128Parts { hi: 0, lo: START_BALANCE.to_u64() })]
+      let contract = lumens()?
+      invoke(.InvokeContract(stellar.xdr.InvokeContractArgs { contract_address: contract, function_name: std.bytes.of_str("transfer"), args }), [])
+    },
+    _ => fail Problem { text: "only accounts and contracts can have lumens" },
+  }
+  .Some(s.order(first(), body)?)
+}
+
+/// A transaction that makes the contract of lumens, or nothing if it is there.
+pub fn Sandbox.lumens_contract(s: Sandbox) -> Option<stellar.xdr.TransactionEnvelope> needs { stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  if s.lasts_until(.ContractData(stellar.xdr.LedgerKeyContractData { contract: lumens()?, key: .LedgerKeyContractInstance, durability: .Persistent }))? > 0 { return .None }
+  .Some(s.order(first(), invoke(.CreateContract(stellar.xdr.CreateContractArgs { contract_id_preimage: .Asset(.Native), executable: .StellarAsset }), []))?)
+}
+
+fn lumens() -> stellar.xdr.ScAddress fails { Problem } {
+  stellar.tx.asset_contract(network_id(), .Native) catch { why => fail unwritable(why) }
+}
+
+fn to_account(id: stellar.xdr.PublicKey) -> stellar.xdr.MuxedAccount {
+  let .PublicKeyTypeEd25519(key) = id
+  .Ed25519(key)
+}
+
+// a transaction with one operation, signed, and with what that takes if it runs a contract
+fn Sandbox.order(s: Sandbox, by: stellar.tx.Key, body: stellar.xdr.OperationBody) -> stellar.xdr.TransactionEnvelope needs { stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let draft = s.draft(by, body)?
+  if stellar.apply.is_contract(body) {
+    let tried = s.estimate(draft, .FirstCall)?
+    draft.operations[0].body = match body {
+      .InvokeHostFunction(op) => invoke(op.host_function, tried.auth),
+      _ => body.clone(),
+    }
+    draft = tried.pay(draft)
+  }
+  by.seal(network_id(), draft) catch { why => fail unwritable(why) }
+}
+
+/// The current number of the ledger.
+pub fn Sandbox.sequence(s: Sandbox) -> u32 { s.ledger.header.ledger_seq }
+
+/// When the current ledger closed, in seconds since 1970. The next one closes five seconds
+/// later, unless the network goes by a clock.
+pub fn Sandbox.time(s: Sandbox) -> u64 { s.ledger.header.scp_value.close_time }
+
+/// Tells the network what time it is, in seconds since 1970. From the first time on it goes by
+/// that: a ledger goes by every five seconds, and one more for each transaction.
+pub fn Sandbox.tell_time(mut s: Sandbox, clock: u64) needs { stellar.apply.Contracts } fails { Problem } {
+  let now = clock + s.ahead
+  let last = s.time()
+  if s.now is .None {
+    s.leap(now)
+  } else if now > last {
+    s.now = .None
+    s.wait(((now - last) / LEDGER_SECONDS).to_u32())?
+  }
+  s.now = .Some(now)
+}
+
+fn Sandbox.leap(mut s: Sandbox, close_time: u64) {
+  s.ledger.header.scp_value.close_time = close_time
+  s.ledger.header.scp_value.ext = exact_time(s.ledger.header.ledger_version, close_time)
+}
+
+/// Since version 30 a ledger also says when it closed to the thousandth of a second.
+fn exact_time(version: u32, close_time: u64) -> stellar.xdr.StellarValueExt {
+  if version < 30 { return .Basic }
+  let nobody = stellar.xdr.LedgerCloseValueSignature { node_id: .PublicKeyTypeEd25519([0; 32]), signature: [] }
+  .SignedMs(stellar.xdr.StellarValueSignedMsValue { close_time_ms: close_time * 1000, lc_value_signature: nobody })
+}
+
+/// The last ledger in which something of a contract is there, or 0 if it is not there.
+pub fn Sandbox.lasts_until(s: Sandbox, key: stellar.xdr.LedgerKey) -> u32 fails { Problem } {
+  s.ledger.lasts_until(stellar.apply.piece_name(key) catch { why => fail unwritable(why) })
+}
+
+/// Lets some ledgers go by in which nothing happens. They take five seconds each, or no time
+/// at all if the network goes by a clock.
+pub fn Sandbox.wait(mut s: Sandbox, ledgers: u32) needs { stellar.apply.Contracts } fails { Problem } {
+  if ledgers == 0 { return }
+  // most of them can be left out, and nobody will notice
+  let rest = (ledgers - 1) % s.buckets.rhythm() + 1
+  let more = ledgers - rest
+  s.ledger.header.ledger_seq += more
+  if s.now is .None { s.leap(std.num.max(s.time(), START_TIME) + LEDGER_SECONDS * more.to_u64()) }
+  for _ in 0..rest { let _ = s.close([], [])? }
+}
+
+/// Lets time go by, with a ledger every five seconds. A network that goes by a clock is ahead
+/// of it from then on.
+pub fn Sandbox.sleep(mut s: Sandbox, seconds: u64) needs { stellar.apply.Contracts } fails { Problem } {
+  let now = s.now
+  s.now = .None
+  s.wait((seconds / LEDGER_SECONDS).to_u32())?
+  if now is .Some(then) {
+    s.now = .Some(then + seconds)
+    s.ahead += seconds
+  }
+}
+
+/// Puts the file of a contract into the ledger, and gives its hash.
+pub fn Sandbox.upload(mut s: Sandbox, by: stellar.tx.Key, wasm: [u8]) -> [u8; 32] needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let _ = s.run(by, .UploadContractWasm(wasm.to_vec()), [])?
+  std.crypto.sha256(wasm)
+}
+
+/// Makes a contract from a file, and calls its constructor if it has one.
+pub fn Sandbox.deploy(
+  mut s: Sandbox,
+  by: stellar.tx.Key,
+  wasm: [u8],
+  args: Vec<stellar.xdr.ScVal>,
+) -> stellar.xdr.ScAddress needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let hash = s.upload(by, wasm)?
+  s.contracts += 1
+  let count: Vec<u8> = []
+  count.push_u64_be(s.contracts)
+  let salt = std.crypto.sha256(count)
+  let preimage: stellar.xdr.ContractIdPreimage = .Address(stellar.xdr.ContractIdPreimageFromAddress { address: by.address(), salt })
+  let function: stellar.xdr.HostFunction = if s.ledger.header.ledger_version < 22 {
+    if !args.is_empty() { fail Problem { text: "constructors came with version 22" } }
+    .CreateContract(stellar.xdr.CreateContractArgs { contract_id_preimage: preimage, executable: .Wasm(hash) })
+  } else {
+    .CreateContractV2(stellar.xdr.CreateContractArgsV2 { contract_id_preimage: preimage, executable: .Wasm(hash), constructor_args: args.clone() })
+  }
+  let made = s.run(by, function, [])?
+  let .Address(address) = made.value else { fail Problem { text: "a new contract has no address" } }
+  address
+}
+
+/// Makes the contract of an asset, which belongs to the network and has no file.
+pub fn Sandbox.deploy_asset(mut s: Sandbox, by: stellar.tx.Key, asset: stellar.xdr.Asset) -> stellar.xdr.ScAddress needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let made = s.run(by, .CreateContract(stellar.xdr.CreateContractArgs { contract_id_preimage: .Asset(asset), executable: .StellarAsset }), [])?
+  let .Address(address) = made.value else { fail Problem { text: "a new contract has no address" } }
+  address
+}
+
+/// Changes how the account of `who` works.
+pub fn Sandbox.set_options(mut s: Sandbox, who: stellar.tx.Key, options: stellar.xdr.SetOptionsOp) needs { stellar.apply.Contracts } fails { Problem } {
+  let tx = s.draft(who, .SetOptions(options.clone()))?
+  let result = s.submit(who.seal(network_id(), tx) catch { why => fail unwritable(why) })?
+  if !(result.result is .TxSuccess(_)) { fail Problem { text: "the account cannot be changed that way" } }
+}
+
+/// Calls a function of a contract in a transaction of `by`. The people in `signers` agree
+/// to whatever the contracts ask them for.
+pub fn Sandbox.call(
+  mut s: Sandbox,
+  by: stellar.tx.Key,
+  contract: stellar.xdr.ScAddress,
+  name: str,
+  args: Vec<stellar.xdr.ScVal>,
+  signers: Vec<stellar.tx.Key>,
+) -> Outcome needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let function: stellar.xdr.HostFunction = .InvokeContract(stellar.xdr.InvokeContractArgs {
+    contract_address: contract,
+    function_name: std.bytes.of_str(name),
+    args: args.clone(),
+  })
+  s.run(by, function, signers)?
+}
+
+/// Runs a host function in a ledger of its own: tries it first to see what it needs, and
+/// then does it for real. The people in `signers` agree to whatever they are asked for.
+pub fn Sandbox.run(
+  mut s: Sandbox,
+  by: stellar.tx.Key,
+  function: stellar.xdr.HostFunction,
+  signers: Vec<stellar.tx.Key>,
+) -> Outcome needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  s.run_as(by, function, { _ => [] }) { who, hash =>
+    let key = signers.find({ k => who is .Account(id) && id == k.id() })
+    if key is .Some(k) { .Some(k.vouch(hash)) } else { .None }
+  }?
+}
+
+/// The same, where `agree` gives the signature of whoever is asked for permission, in the
+/// form that they want, or nothing if they do not agree. It gets the hash to be signed.
+/// `delegates` says who else signs for someone, for contracts that ask for that.
+pub fn Sandbox.run_as(
+  mut s: Sandbox,
+  by: stellar.tx.Key,
+  function: stellar.xdr.HostFunction,
+  delegates: (stellar.xdr.ScAddress) -> Vec<stellar.xdr.ScAddress>,
+  agree: (stellar.xdr.ScAddress, [u8; 32]) -> Option<stellar.xdr.ScVal>,
+) -> Outcome needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let draft = s.draft(by, invoke(function, []))?
+  let tried = s.estimate(draft, .AnyCall)?
+  let auth = tried.auth.clone()
+  let is_signed = false
+  let until = s.sequence() + PERMISSION_LEDGERS
+  for i in 0..auth.len() {
+    let .Some(who) = stellar.tx.asked(auth[i]) else { continue }
+    let others = delegates(who)
+    if !others.is_empty() { auth[i] = stellar.tx.delegated(auth[i], others) }
+    let hash = stellar.tx.permission_hash(network_id(), auth[i], until) catch { why => fail unwritable(why) }
+    auth[i] = stellar.tx.permitted(auth[i], until, agree(who, hash) ?? fail silent(who))
+    let sorted = stellar.tx.delegates_of(auth[i])
+    for n in 0..sorted.len() { auth[i] = stellar.tx.countersigned(auth[i], n, agree(sorted[n], hash) ?? fail silent(sorted[n])) }
+    is_signed = true
+  }
+  if is_signed {
+    // checking the signatures is work too
+    draft.operations[0].body = invoke(function, auth)
+    tried = s.estimate(draft, .Given)?
+  }
+  draft.operations[0].body = invoke(function, auth)
+  let before = s.balance(by)?
+  let result = s.submit(by.seal(network_id(), tried.pay(draft)) catch { why => fail unwritable(why) })?
+  if !tried.is_done(result) { fail Problem { text: "the call worked only when it was tried: ${stellar.tx.explain(result.result)}, ${s.trouble()}" } }
+  Outcome { value: tried.value()?, events: tried.events()?, seen: tried.seen.clone(), resources: tried.resources.clone(), fee: before - s.balance(by)? }
+}
+
+fn silent(who: stellar.xdr.ScAddress) -> Problem {
+  Problem { text: "${stellar.values.show_address(who)} has to agree to this call, and does not sign it" }
+}
+
+/// What trying a call showed, and what to pay for it.
+pub struct Estimate {
+  /// What it gave back, and what the contracts said, in their wire form.
+  pub value_bytes: Vec<u8>
+  pub event_bytes: Vec<Vec<u8>>
+  /// What they reported on the way.
+  pub seen: Vec<stellar.xdr.DiagnosticEvent>
+  /// Who has to agree, and to what.
+  pub auth: Vec<stellar.xdr.SorobanAuthorizationEntry>
+  /// What it used.
+  pub resources: stellar.xdr.SorobanResources
+  /// What to ask for, which is a little more, and what that costs.
+  pub data: stellar.xdr.SorobanTransactionData
+  /// What it would do to the ledger.
+  pub changes: Vec<stellar.apply.Change>
+}
+
+pub fn Estimate.value(e: Estimate) -> stellar.xdr.ScVal fails { Problem } {
+  stellar.xdr.ScVal.decode(e.value_bytes) catch { why => fail unwritable(why) }
+}
+
+pub fn Estimate.events(e: Estimate) -> Vec<stellar.xdr.ContractEvent> fails { Problem } {
+  [stellar.xdr.ContractEvent.decode(event) catch { why => fail unwritable(why) } for event in e.event_bytes]
+}
+
+/// `draft` with what it asks for and what it pays.
+fn Estimate.pay(e: Estimate, draft: stellar.xdr.Transaction) -> stellar.xdr.Transaction {
+  stellar.xdr.Transaction { fee: (e.data.resource_fee + INCLUSION_FEE).to_u32(), ext: .V1(e.data.clone()), ..draft.clone() }
+}
+
+// whether the ledger says that the call did what it did when it was tried
+fn Estimate.is_done(e: Estimate, result: stellar.xdr.TransactionResult) -> bool {
+  let .TxSuccess(ops) = result.result else { return false }
+  ops[0] is .OpInner(answer) && answer is .InvokeHostFunction(ended) && ended is .Success(hash) && hash == said(e.value_bytes, e.event_bytes)
+}
+
+/// Tries the call of a transaction. Nothing that is in it already counts, except for the
+/// permissions if `consent` says so. The footprint of one that only pays for something says
+/// what for. It asks for at least `spare` instructions more than the call used.
+pub fn Sandbox.estimate(s: Sandbox, draft: stellar.xdr.Transaction, consent: stellar.apply.Consent, spare: u32 = 0) -> Estimate needs { stellar.apply.Rehearsals } fails { Problem, Refusal } {
+  let terms = s.ledger.terms() catch { why => fail broken(why) }
+  let .Some(terms) = terms else { fail Problem { text: "this network has no contracts" } }
+  if draft.operations.len() != 1 { fail Problem { text: "only a transaction with one operation can be tried" } }
+  let op = draft.operations[0].body
+  if !stellar.apply.is_contract(op) { fail Problem { text: "only what runs a contract, or pays for one, can be tried" } }
+  if !(op is .InvokeHostFunction(_)) { return s.estimate_upkeep(terms, draft)? }
+  let most = terms.settings.compute.tx_max_instructions.to_u32()
+  let nothing = stellar.xdr.SorobanResources {
+    footprint: stellar.xdr.LedgerFootprint { read_only: [], read_write: [] },
+    instructions: most,
+    disk_read_bytes: 0,
+    write_bytes: 0,
+  }
+  let open = stellar.xdr.Transaction { ext: .V1(stellar.xdr.SorobanTransactionData { ext: .V0, resources: nothing, resource_fee: 0 }), ..draft.clone() }
+  let tx = as_sent(open)?
+  let attempt = s.ledger.rehearse(tx, s.next_time(), consent) catch { why => fail broken(why) }
+  let tried = good(move attempt)?
+  let resources = tried.resources.clone()
+  let more = std.num.max(resources.instructions / 10 + 100_000, spare)
+  resources.instructions = std.num.min(resources.instructions.saturating_add(more), most)
+  let extra = tried.rent / 10
+  let version = s.ledger.header.ledger_version
+  if version < stellar.apply.FIRST_REHEARSED {
+    // the call was tried by the rules of the newest version, and older ones count more
+    resources.instructions = most
+    resources.disk_read_bytes = terms.settings.storage.tx_max_disk_read_bytes
+    extra = 10 * STROOPS
+  }
+  let size = tried.value.len()
+  for event in tried.events { size += event.len() }
+  let ext: stellar.xdr.SorobanTransactionDataExt = if tried.restored.is_empty() { .V0 } else {
+    .V1(stellar.xdr.SorobanResourcesExtV0 { archived_soroban_entries: tried.restored.clone() })
+  }
+  let data = stellar.xdr.SorobanTransactionData { ext, resources, resource_fee: tried.rent + extra + terms.event_fee(size) }
+  data.resource_fee += s.fixed_part(terms, draft, data)?
+  let seen = reports(tried.seen)?
+  Estimate {
+    value_bytes: tried.value.clone(),
+    event_bytes: tried.events.clone(),
+    seen,
+    auth: if version < 22 && !(consent is .Given) { [stellar.tx.without_constructors(entry) for entry in tried.auth] } else { tried.auth.clone() },
+    resources: tried.resources.clone(),
+    data,
+    changes: tried.changes.clone(),
+  }
+}
+
+fn Sandbox.estimate_upkeep(s: Sandbox, terms: stellar.apply.Terms, draft: stellar.xdr.Transaction) -> Estimate fails { Problem } {
+  let .V1(asked) = draft.ext else { fail Problem { text: "the transaction does not say what to pay for" } }
+  match s.ledger.try_upkeep(draft.operations[0].body, asked.resources.footprint) catch { why => fail broken(why) } {
+    .Refused(why) => fail Problem { text: why },
+    .Fine { resources, rent } => {
+      let data = stellar.xdr.SorobanTransactionData { ext: .V0, resources: resources.clone(), resource_fee: rent + rent / 10 }
+      data.resource_fee += s.fixed_part(terms, draft, data)?
+      Estimate { value_bytes: [], event_bytes: [], seen: [], auth: [], resources, data, changes: [] }
+    },
+  }
+}
+
+const SPARE_BYTES: u32 = 500
+
+// what a transaction pays for what it may use, whether it does or not
+fn Sandbox.fixed_part(s: Sandbox, terms: stellar.apply.Terms, draft: stellar.xdr.Transaction, data: stellar.xdr.SorobanTransactionData) -> i64 fails { Problem } {
+  let unpaid = as_sent(stellar.xdr.Transaction { ext: .V1(data.clone()), ..draft.clone() })?
+  // more may still be written into it, such as until when it counts; what is left over of a
+  // fee is given back
+  unpaid.size += SPARE_BYTES
+  terms.fixed_fee(unpaid, s.ledger.header.ledger_version)
+}
+
+// as long as it will be with a signature
+fn as_sent(tx: stellar.xdr.Transaction) -> stellar.apply.Tx fails { Problem } {
+  let signature = stellar.xdr.DecoratedSignature { hint: [0; 4], signature: Vec.filled(64, 0) }
+  stellar.apply.Tx.of(network_id(), .Tx(stellar.xdr.TransactionV1Envelope { tx: tx.clone(), signatures: [signature] })) catch { why => fail unwritable(why) }
+}
+
+/// Closes a ledger with one transaction, whatever it does.
+pub fn Sandbox.submit(mut s: Sandbox, envelope: stellar.xdr.TransactionEnvelope) -> stellar.xdr.TransactionResult needs { stellar.apply.Contracts } fails { Problem } {
+  s.close([], [stellar.tx.modern(envelope)])?[0].result.clone()
+}
+
+/// What a real network answers to a transaction that it does not take into any ledger, or
+/// nothing if it takes it.
+pub fn Sandbox.refusal(mut s: Sandbox, envelope: stellar.xdr.TransactionEnvelope) -> Option<stellar.xdr.TransactionResult> fails { Problem } {
+  let tx = stellar.apply.Tx.of(network_id(), stellar.tx.modern(envelope)) catch { why => fail unwritable(why) }
+  s.ledger.refusal(tx, s.now ?? 0) catch { why => fail broken(why) }
+}
+
+fn invoke(function: stellar.xdr.HostFunction, auth: Vec<stellar.xdr.SorobanAuthorizationEntry>) -> stellar.xdr.OperationBody {
+  .InvokeHostFunction(stellar.xdr.InvokeHostFunctionOp { host_function: function.clone(), auth: auth.clone() })
+}
+
+fn good(move attempt: stellar.apply.Attempt) -> stellar.apply.Rehearsed fails { Problem, Refusal } {
+  match move attempt {
+    .Good(tried) => tried,
+    .Failed { error, seen } => fail Refusal { error, seen: reports(seen)? },
+    .Missing(_) => fail Problem { text: "the call uses too much of the ledger" },
+    .Broken(why) => fail Problem { text: why },
+  }
+}
+
+fn reports(seen: Vec<Vec<u8>>) -> Vec<stellar.xdr.DiagnosticEvent> fails { Problem } {
+  [stellar.xdr.DiagnosticEvent.decode(event) catch { why => fail unwritable(why) } for event in seen]
+}
+
+// what the ledger keeps of a call
+fn said(value: Vec<u8>, events: Vec<Vec<u8>>) -> [u8; 32] {
+  let bytes = value.clone()
+  bytes.push_u32_be(events.len().to_u32())
+  for event in events { bytes.push_bytes(event) }
+  std.crypto.sha256(bytes)
+}
+
+fn Sandbox.next_time(s: Sandbox) -> u64 {
+  let last = std.num.max(s.time(), START_TIME)
+  // a program that is faster than a ledger must not leave its own clock behind
+  if s.now is .Some(now) { std.num.max(now, last) } else { last + LEDGER_SECONDS }
+}
+
+fn Sandbox.trouble(s: Sandbox) -> str {
+  for why in s.ledger.troubles { return why.clone() }
+  for why in s.ledger.reasons { return why.clone() }
+  "no reason given"
+}
+
+/// How many stroops someone has.
+pub fn Sandbox.balance(s: Sandbox, who: stellar.tx.Key) -> i64 fails { Problem } { s.account(who)?.balance }
+
+fn Sandbox.account(s: Sandbox, who: stellar.tx.Key) -> stellar.xdr.AccountEntry fails { Problem } {
+  let found = s.ledger.read(.Account(stellar.xdr.LedgerKeyAccount { account_id: who.id() })) catch { why => fail unwritable(why) }
+  if found is .Some(entry) && entry.data is .Account(account) { return account.clone() }
+  fail Problem { text: "the sender has no account: `Sandbox.fund` gives one" }
+}
+
+fn Sandbox.draft(s: Sandbox, by: stellar.tx.Key, body: stellar.xdr.OperationBody) -> stellar.xdr.Transaction fails { Problem } {
+  stellar.xdr.Transaction {
+    source_account: .Ed25519(by.public()),
+    fee: INCLUSION_FEE.to_u32(),
+    seq_num: s.account(by)?.seq_num + 1,
+    cond: .None,
+    memo: .None,
+    operations: [stellar.xdr.Operation { source_account: .None, body: body.clone() }],
+    ext: .V0,
+  }
+}
+
+fn Sandbox.close(
+  mut s: Sandbox,
+  move upgrades: Vec<Vec<u8>>,
+  envelopes: Vec<stellar.xdr.TransactionEnvelope>,
+) -> Vec<stellar.xdr.TransactionResultPair> needs { stellar.apply.Contracts } fails { Problem } {
+  let before = stellar.apply.header_hash(s.ledger.header) catch { why => fail broken(why) }
+  s.set = as_set(s.ledger.header.ledger_version, before, envelopes)
+  let bytes: Vec<u8> = []
+  stellar.xdr.GeneralizedTransactionSet.write(s.set, mut bytes) catch { why => fail unwritable(why) }
+  s.order = stellar.apply.plan(network_id(), s.set) catch { why => fail unwritable(why) }
+  let close_time = s.next_time()
+  let ext = exact_time(s.ledger.header.ledger_version, close_time)
+  let value = stellar.xdr.StellarValue { tx_set_hash: std.crypto.sha256(bytes), close_time, upgrades, ext }
+  s.results = s.ledger.close(mut s.buckets, value, s.order) catch { why => fail broken(why) }
+  s.results.clone()
+}
+
+/// Why a call ended, for people.
+pub fn Refusal.text(r: Refusal) -> str {
+  let out = stellar.values.explain(r.error)
+  for event in r.seen {
+    let .V0(body) = event.event.body
+    out.push("\n ")
+    for topic in body.topics { out.push(" ${stellar.values.show(topic)}") }
+    out.push(" ${stellar.values.show(body.data)}")
+  }
+  out
+}

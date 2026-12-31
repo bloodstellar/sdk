@@ -1,0 +1,164 @@
+namespace contract
+
+const TESTNET: str = "https://soroban-testnet.stellar.org"
+
+fn show(what: str) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+  let .Some(address) = stellar.values.read_address(what) else {
+    let about = described(read(what)?)?
+    return say(about.source(named(what)))
+  }
+  provide { stellar.web.Server(server()) } {
+    say(about(connect()?, address)?.source("Contract"))
+  }
+}
+
+fn fund() needs { http.Client, std.sys.Env, std.sys.Stdio } fails { Problem } {
+  let who = key()?
+  provide { stellar.web.Server(server()) } {
+    let network = connect()?
+    network.fund(who.id()) catch { why => fail problem(why.text) }
+    say(stellar.values.show_address(who.address()))
+  }
+}
+
+fn asset(text: str) needs { http.Client, std.sys.Env, std.sys.Stdio } fails { Problem } {
+  let asset = stellar.values.read_asset(text) ?? fail problem("`$text` is no asset: it is a code and its issuer, such as USDC:G..., or native")
+  provide { stellar.web.Server(server()) } {
+    let network = connect()?
+    say(stellar.values.show_address(network.asset_address(asset) catch { why => fail problem(why.text) }))
+  }
+}
+
+fn deploy_asset(asset: stellar.xdr.Asset) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Problem } {
+  let by = key()?
+  provide { stellar.web.Server(server()) } {
+    let network = connect()?
+    let made = network.deploy_asset(by, asset) catch {
+      stellar.client.Problem { text } => fail problem(text),
+      stellar.client.Refusal { .. } => fail problem("the asset has a contract already, or there is no such issuer"),
+    }
+    say(stellar.values.show_address(made))
+  }
+}
+
+fn deploy(path: str, json: str) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+  if stellar.values.read_asset(path) is .Some(asset) { return deploy_asset(asset)? }
+  let wasm = read(path)?
+  let about = described(wasm)?
+  let args: Vec<stellar.xdr.ScVal> = []
+  if about.function("__constructor") is .Some(f) {
+    args = stellar.values.read_args(json, f, about.types) catch { why => fail problem(why.text) }
+  } else if json != "[]" {
+    fail problem("this contract has no constructor, so it takes no arguments")
+  }
+  let by = key()?
+  provide { stellar.web.Server(server()) } {
+    let network = connect()?
+    note("${path}, ${wasm.len()} bytes, on ${network.name}")
+    let made = network.deploy(by, wasm, args) catch {
+      stellar.client.Problem { text } => fail problem(text),
+      stellar.client.Refusal { error, text, seen } => {
+        fail refused(if stellar.tx.hidden(seen) is .Some(h) { .Some(h.error) } else { error }, text, about.types)
+      },
+    }
+    say(stellar.values.show_address(made))
+  }
+}
+
+fn call(to: str, function: str, json: str, for_real: bool) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Problem } {
+  let address = stellar.values.read_address(to) ?? fail problem("`$to` is no address of a contract")
+  let by: Option<stellar.tx.Key> = if for_real { .Some(key()?) } else { .None }
+  provide { stellar.web.Server(server()) } {
+    let network = connect()?
+    let about = about(network, address)?
+    let args = arguments(json, function, about)?
+    let types = about.types.clone()
+    let outcome = try { if by is .Some(k) { network.call(k, address, function, args, [])? } else { network.look(address, function, args)? } } catch {
+      stellar.client.Problem { text } => fail problem(text),
+      stellar.client.Refusal { error, text, seen } => {
+        put_logs(seen)
+        fail refused(error, text, types)
+      },
+    }
+    put_logs(outcome.seen)
+    for event in outcome.events { note(told(event)) }
+    if outcome.transaction is .Some(t) { note("transaction ${std.enc.hex_str(t.hash)} in ledger ${t.ledger}, for ${stellar.client.lumens(t.fee)} lumens") }
+    say(stellar.values.show_as(outcome.value, given_back(function, about), types))
+  }
+}
+
+fn server() -> str needs { std.sys.Env } { std.os.env("STELLAR_RPC_URL") ?? TESTNET.clone() }
+
+fn key() -> stellar.tx.Key needs { std.sys.Env } fails { Problem } {
+  let text = std.os.env("STELLAR_SECRET_KEY") catch { _ => fail problem("STELLAR_SECRET_KEY has to be the secret key of the account that signs and pays") }
+  stellar.tx.Key.read(text) ?? fail problem("what STELLAR_SECRET_KEY holds is no secret key")
+}
+
+fn connect() -> stellar.client.Network needs { stellar.client.Server, std.sys.Env } fails { Problem } {
+  let network = stellar.client.connect() catch { why => fail problem(why.text) }
+  let most = std.os.env("STELLAR_MOST_FEE") catch { std.NotFound {} => return network }
+  let stroops = (std.text.parse_i64(most) ?? fail problem("STELLAR_MOST_FEE has to be a whole number of lumens")) * 10_000_000
+  stellar.client.Network { most_fee: stroops, most_upload_fee: stroops, ..network }
+}
+
+fn described(wasm: [u8]) -> stellar.wasm.Interface fails { Problem } {
+  stellar.wasm.read_interface(wasm) catch { why => fail problem(why.reason) }
+}
+
+// what a contract on the network offers
+fn about(network: stellar.client.Network, address: stellar.xdr.ScAddress) -> stellar.wasm.Interface needs { stellar.client.Server } fails { Problem } {
+  let code = network.code(address) catch { why => fail problem(why.text) }
+  if code is .Some(wasm) { described(wasm)? } else { stellar.wasm.asset() }
+}
+
+// what contracts wrote for those who try them
+fn put_logs(seen: Vec<stellar.xdr.DiagnosticEvent>) needs { std.sys.Stdio } {
+  for line in stellar.tx.logs(seen) {
+    let words = std.text.join([stellar.values.show(value) for value in line.values], " ")
+    note("log of ${if line.who is .Some(who) { stellar.values.show_address(who) } else { "the network" }}: ${line.text} $words")
+  }
+}
+
+// A contract that does not describe itself takes values that say their types.
+fn arguments(json: str, name: str, about: stellar.wasm.Interface) -> Vec<stellar.xdr.ScVal> fails { Problem } {
+  if !about.functions.is_empty() {
+    let .Some(f) = about.function(name) else {
+      let known = std.text.join([std.text.from_utf8_lossy(f.name) for f in about.functions], ", ")
+      fail problem("the contract has no function `$name`, only $known")
+    }
+    return stellar.values.read_args(json, f, about.types) catch { why => fail problem(why.text) }
+  }
+  let list: stellar.xdr.ScSpecTypeDef = .Vec(std.Box.new(stellar.xdr.ScSpecTypeVec { element_type: .Val }))
+  let read = stellar.values.read(json, list, []) catch { why => fail problem(why.text) }
+  if read is .Vec(.Some(items)) { items.clone() } else { [] }
+}
+
+fn given_back(name: str, about: stellar.wasm.Interface) -> stellar.xdr.ScSpecTypeDef {
+  if about.function(name) is .Some(f) && !f.outputs.is_empty() { f.outputs[0].clone() } else { .Val }
+}
+
+fn refused(error: Option<stellar.xdr.ScError>, text: str, types: Vec<stellar.xdr.ScSpecEntry>) -> Problem {
+  problem(if error is .Some(why) { stellar.values.explain_as(why, types) } else { text })
+}
+
+// one line for an event
+fn told(event: stellar.xdr.ContractEvent) -> str {
+  let .V0(body) = event.body
+  let topics = std.text.join([stellar.values.show(topic) for topic in body.topics], ", ")
+  let from = if event.contract_id is .Some(id) { stellar.values.show_address(.Contract(id)) } else { "the network" }
+  "event of $from: [$topics] ${stellar.values.show(body.data)}"
+}
+
+// `out/contracts/red-token.wasm` is called `RedToken`
+fn named(path: str) -> str {
+  let out: Vec<u8> = []
+  let last = path.split("/")
+  let file = last[last.len() - 1].clone()
+  let starts = true
+  for b in std.bytes.of_str(if file.ends_with(".wasm") { file[..file.len() - 5].clone() } else { file }) {
+    if std.text.is_ascii_alnum(b) { out.push(if starts { std.text.ascii_upper(b) } else { b }) }
+    starts = !std.text.is_ascii_alnum(b)
+  }
+  // a name begins with a letter
+  if out.is_empty() || out[0] <= '9' { "Contract" } else { std.text.from_utf8_lossy(out) }
+}

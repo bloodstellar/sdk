@@ -1,0 +1,221 @@
+namespace stellar.wasm
+
+/// Takes away parameters that a function does not read, and those that are the same number
+/// in every call. Says whether there were any.
+///
+/// The compiler cannot do this for functions that went through the table before `merge`.
+fn drop_params(mut m: Module) -> bool {
+  let n = m.functions.len()
+  let is_fixed: Vec<bool> = Vec.filled(n, false)
+  for i in 0..n { if m.functions[i].host is .Some(_) { is_fixed[i] = true } }
+  for export in m.exports { if export.kind == .Function { is_fixed[export.index] = true } }
+  if reach(m).table { for element in m.elements { for f in element.functions { is_fixed[f] = true } } }
+
+  let calls: Vec<Vec<Call>> = [[] for _ in 0..n]
+  for i in 0..n {
+    if m.functions[i].host is .Some(_) { continue }
+    for at in 0..m.functions[i].code.len() {
+      let op = m.functions[i].code[at]
+      if op.code != CALL || is_fixed[op.a] { continue }
+      calls[op.a].push(Call { by: i, at, args: args_of(m, i, at) })
+    }
+  }
+  let has_changed = false
+  // whose code has moved since its calls were looked at
+  let is_stale: Vec<bool> = Vec.filled(n, false)
+  for f in 0..n {
+    if is_fixed[f] || calls[f].is_empty() || calls[f].any({ c => is_stale[c.by] || c.by == f }) || is_stale[f] { continue }
+    let type = m.types[m.functions[f].type].clone()
+    let is_kept: Vec<bool> = Vec.filled(type.params.len(), true)
+    for p in 0..type.params.len() {
+      let (is_read, is_written) = uses(m.functions[f], p)
+      if is_written { continue }
+      let same = same_number(m, calls[f], p)
+      if is_read && same is .None { continue }
+      if calls[f].any({ c => !c.args[p].is_plain }) { continue }
+      if same is .Some(number) { for k in 0..m.functions[f].code.len() { if m.functions[f].code[k] == with(LOCAL_GET, p) { m.functions[f].code[k] = number } } }
+      is_kept[p] = false
+    }
+    if !is_kept.contains(false) { continue }
+    has_changed = true
+    is_stale[f] = true
+    // the last call first, so that the places of the others stay right
+    for c in 0..calls[f].len() {
+      let call = calls[f][calls[f].len() - 1 - c].clone()
+      is_stale[call.by] = true
+      let code: Vec<Op> = []
+      for k in 0..m.functions[call.by].code.len() {
+        let is_cut = false
+        for p in 0..is_kept.len() { if !is_kept[p] && k >= call.args[p].from && k < call.args[p].end { is_cut = true } }
+        if !is_cut { code.push(m.functions[call.by].code[k]) }
+      }
+      m.functions[call.by].code = code
+    }
+    let new: Vec<u64> = []
+    let params: Vec<u8> = []
+    for p in 0..is_kept.len() {
+      new.push(params.len())
+      if is_kept[p] { params.push(type.params[p]) }
+    }
+    let gone = is_kept.len() - params.len()
+    for k in 0..m.functions[f].code.len() {
+      let op = m.functions[f].code[k]
+      if is_local(op.code) { m.functions[f].code[k].a = if op.a < new.len() { new[op.a] } else { op.a - gone } }
+    }
+    m.functions[f].type = add_type(mut m, FuncType { params, results: type.results.clone() })
+  }
+  has_changed
+}
+
+/// A call of a function, and where in the code of the caller its arguments are made.
+struct Call { by: u64, at: u64, args: Vec<Arg> }
+
+@derive(Copy)
+struct Arg {
+  from: u64
+  end: u64
+  // it can be left out without anybody noticing
+  is_plain: bool
+}
+
+// Where the arguments of the call at place `at` are made, by walking back from it. What
+// cannot be told apart is not plain.
+fn args_of(m: Module, by: u64, at: u64) -> Vec<Arg> {
+  let code = m.functions[by].code
+  let count = m.types[m.functions[code[at].a].type].params.len()
+  let out: Vec<Arg> = Vec.filled(count, Arg { from: 0, end: 0, is_plain: false })
+  let end = at
+  for k in 0..count {
+    let is_plain = true
+    let missing: u64 = 1
+    let i = end
+    while missing > 0 {
+      if i == 0 { return out }
+      i -= 1
+      let op = code[i]
+      let is_load = op.code >= I32_LOAD && op.code <= LAST_LOAD
+      let .Some(taken) = inputs(if is_load { I32_EQZ } else { op.code }) else {
+        let .Some(taken) = taken_by(m, op) else { return out }
+        is_plain = false
+        missing = missing - 1 + taken
+        continue
+      }
+      missing = missing - 1 + taken
+    }
+    out[count - 1 - k] = Arg { from: i, end, is_plain }
+    end = i
+  }
+  out
+}
+
+// how many values an instruction takes to make one, whatever else it does
+fn taken_by(m: Module, op: Op) -> Option<u64> {
+  if can_trap(op.code) { return .Some(2) }
+  if op.code == LOCAL_TEE || op.code == MEMORY_GROW { return .Some(1) }
+  if op.code == MEMORY_SIZE { return .Some(0) }
+  if op.code == CALL {
+    let type = m.types[m.functions[op.a].type]
+    if type.results.len() == 1 { return .Some(type.params.len()) }
+  }
+  .None
+}
+
+// whether a function reads a variable, and whether it writes it
+fn uses(f: Function, variable: u64) -> (bool, bool) {
+  let is_read = false
+  let is_written = false
+  for op in f.code {
+    if op.a != variable { continue }
+    if op.code == LOCAL_GET { is_read = true }
+    if op.code == LOCAL_SET || op.code == LOCAL_TEE { is_written = true }
+  }
+  (is_read, is_written)
+}
+
+// the number that all calls give for a parameter
+fn same_number(m: Module, calls: Vec<Call>, p: u64) -> Option<Op> {
+  let found: Option<Op> = .None
+  for call in calls {
+    let arg = call.args[p]
+    if !arg.is_plain || arg.end - arg.from != 1 { return .None }
+    let op = m.functions[call.by].code[arg.from]
+    if op.code != I32_CONST && op.code != I64_CONST { return .None }
+    if found is .Some(known) && known != op { return .None }
+    found = .Some(op)
+  }
+  found
+}
+
+/// What a place of a function holds, where a parameter was at the start.
+@derive(Copy, Eq)
+enum Held { Nothing, Parameter, Other, Either }
+
+fn Held.or(a: Held, b: Held) -> Held { if a == b || b == .Nothing { a } else if a == .Nothing { b } else { .Either } }
+
+/// A block of which the end has not come yet, and what is held where jumps to it lead.
+@derive(Copy)
+struct Around { code: u64, head: u64, end: Held }
+
+// The compiler uses the place of a parameter again once nobody reads the parameter any
+// more. With another place for what comes later, everyone can see what a parameter is.
+fn free_params(mut f: Function, params: Vec<u8>) {
+  for p in 0..params.len() {
+    if !uses(f, p).1 { continue }
+    let heads: Vec<Held> = [.Nothing for op in f.code if op.code == LOOP]
+    let later: Option<Vec<bool>> = .None
+    loop {
+      let known = heads.clone()
+      later = held_later(f, p, mut heads)
+      if heads == known { break }
+    }
+    let .Some(is_later) = later else { continue }
+    let new = params.len() + f.locals.len()
+    f.locals.push(params[p])
+    for i in 0..f.code.len() { if is_later[i] { f.code[i].a = new } }
+  }
+}
+
+// Which instructions work with something else in the place of parameter `p`. Nothing when
+// one of them could find either. `heads` is what is held at the start of each loop, as far
+// as is known.
+fn held_later(f: Function, p: u64, mut heads: Vec<Held>) -> Option<Vec<bool>> {
+  let is_later: Vec<bool> = Vec.filled(f.code.len(), false)
+  let is_unclear = false
+  let open: Vec<Around> = []
+  let loops: u64 = 0
+  let now: Held = .Parameter
+  for i in 0..f.code.len() {
+    let op = f.code[i]
+    match op.code {
+      LOOP => {
+        heads[loops] = heads[loops].or(now)
+        now = heads[loops]
+        open.push(Around { code: LOOP, head: loops, end: .Nothing })
+        loops += 1
+      },
+      BLOCK => open.push(Around { code: BLOCK, head: 0, end: .Nothing }),
+      // the compiler does not write these, so nobody looks closely
+      IF | ELSE => return .None,
+      END => if open.try_pop() is .Some(block) { now = now.or(block.end) },
+      BR | BR_IF => jump(mut open, mut heads, op.a, now),
+      BR_TABLE => for target in f.tables[op.a] { jump(mut open, mut heads, target, now) },
+      LOCAL_GET => if op.a == p {
+        is_later[i] = now == .Other
+        if now == .Either { is_unclear = true }
+      },
+      LOCAL_SET | LOCAL_TEE => if op.a == p {
+        is_later[i] = true
+        now = .Other
+      },
+      _ => {},
+    }
+    if ends_here(op.code) { now = .Nothing }
+  }
+  if is_unclear { .None } else { .Some(is_later) }
+}
+
+fn jump(mut open: Vec<Around>, mut heads: Vec<Held>, target: u64, now: Held) {
+  if target >= open.len() { return }
+  let i = open.len() - 1 - target
+  if open[i].code == LOOP { heads[open[i].head] = heads[open[i].head].or(now) } else { open[i].end = open[i].end.or(now) }
+}

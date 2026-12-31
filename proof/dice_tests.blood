@@ -1,0 +1,246 @@
+namespace proof
+
+/// Makes up values of any type, the same ones each time.
+struct Dice { state: u64, addresses: Vec<stellar.xdr.ScAddress>, types: Vec<stellar.xdr.ScSpecEntry> }
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 { (next(mut d.state) >> 11) % n }
+
+// a number that is often at the edge of something
+fn Dice.word(mut d: Dice) -> u64 {
+  match d.below(8) {
+    0 => 0,
+    1 | 2 => d.below(4),
+    3 => d.below(1000),
+    4 => (1 << d.below(64)) - d.below(2),
+    5 => std.u64.MAX - d.below(2),
+    6 => (std.u64.MAX >> 1) + d.below(2),
+    _ => next(mut d.state),
+  }
+}
+
+// the upper part of a number: small ones are the usual ones
+fn Dice.upper(mut d: Dice) -> u64 { if d.below(4) > 0 { 0 } else { d.word() } }
+
+fn Dice.bytes(mut d: Dice, n: u64) -> Vec<u8> { [next(mut d.state).to_u8() for _ in 0..n] }
+
+const LETTERS: str = "abcxyzABCXYZ0123456789_"
+
+fn Dice.name(mut d: Dice) -> Vec<u8> {
+  let n = if d.below(2) == 0 { d.below(10) } else { d.below(33) }
+  [LETTERS.byte(d.below(LETTERS.len())) for _ in 0..n]
+}
+
+fn Dice.address(mut d: Dice) -> stellar.xdr.ScAddress { d.addresses[d.below(d.addresses.len())] }
+
+fn Dice.value(mut d: Dice, type: stellar.xdr.ScSpecTypeDef) -> stellar.xdr.ScVal {
+  // now and then something that was not asked for
+  if d.below(150) == 0 { return .Symbol(d.name()) }
+  match type {
+    .Val => match d.below(4) {
+      0 => .U32(d.word().to_u32()),
+      1 => .Void,
+      2 => .Symbol(d.name()),
+      _ => .Vec(.Some([.Bool(true), .U64(d.word())])),
+    },
+    .Bool => .Bool(d.below(2) == 1),
+    .Void => .Void,
+    .SError | .Result(_) => .SError(.Contract(d.word().to_u32())),
+    .U32 => .U32(d.word().to_u32()),
+    .I32 => .I32(d.word().to_u32().cast_signed()),
+    .U64 => .U64(d.word()),
+    .I64 => .I64(d.word().cast_signed()),
+    .Timepoint => .Timepoint(d.word()),
+    .Duration => .Duration(d.word()),
+    .U128 => .U128(stellar.xdr.UInt128Parts { hi: d.upper(), lo: d.word() }),
+    .I128 => .I128(stellar.xdr.Int128Parts { hi: d.upper().cast_signed(), lo: d.word() }),
+    .U256 => .U256(stellar.xdr.UInt256Parts { hi_hi: d.upper(), hi_lo: d.upper(), lo_hi: d.upper(), lo_lo: d.word() }),
+    .I256 => .I256(stellar.xdr.Int256Parts { hi_hi: d.upper().cast_signed(), hi_lo: d.upper(), lo_hi: d.upper(), lo_lo: d.word() }),
+    .Bytes => .Bytes({
+      let n = d.below(100)
+      d.bytes(n)
+    }),
+    .String => .String(d.name()),
+    .Symbol => .Symbol(d.name()),
+    .Address => .Address(d.address()),
+    .MuxedAddress => .Address(if d.below(2) == 0 { d.address() } else {
+      .MuxedAccount(stellar.xdr.MuxedEd25519Account { id: d.word(), ed25519: std.crypto.sha256("${d.below(3)}") })
+    }),
+    .Option(o) => if d.below(3) == 0 { .Void } else { d.value(o.get().value_type) },
+    .Vec(v) => .Vec(.Some([d.value(v.get().element_type) for _ in 0..d.below(5)])),
+    .Map(m) => .Map(.Some(sorted([stellar.xdr.ScMapEntry { key: d.value(m.get().key_type), val: d.value(m.get().value_type) } for _ in 0..d.below(5)]))),
+    .Tuple(t) => .Vec(.Some([d.value(item) for item in t.value_types])),
+    .BytesN(b) => .Bytes(d.bytes(b.n.to_u64())),
+    .Udt(u) => d.named(u.name),
+  }
+}
+
+fn sorted(move entries: Vec<stellar.xdr.ScMapEntry>) -> Vec<stellar.xdr.ScMapEntry> {
+  entries.sort_by(|a, b| stellar.values.order(a.key, b.key))
+  let out: Vec<stellar.xdr.ScMapEntry> = []
+  for entry in entries { if out.is_empty() || !(stellar.values.order(out[out.len() - 1].key, entry.key) is .Equal) { out.push(entry.clone()) } }
+  out
+}
+
+// a value of a type that the contract describes
+fn Dice.named(mut d: Dice, name: Vec<u8>) -> stellar.xdr.ScVal {
+  let types = d.types.clone()
+  for t in types {
+    match t {
+      .UdtStructV0(s) if s.name == name => {
+        // without names it is a tuple
+        if !s.fields.is_empty() && s.fields[0].name == b"0" { return .Vec(.Some([d.value(field.type_) for field in s.fields])) }
+        return .Map(.Some(sorted([stellar.xdr.ScMapEntry { key: .Symbol(field.name.clone()), val: d.value(field.type_) } for field in s.fields])))
+      },
+      .UdtUnionV0(u) if u.name == name => {
+        let out: Vec<stellar.xdr.ScVal> = []
+        match u.cases[d.below(u.cases.len())] {
+          .VoidV0(c) => out.push(.Symbol(c.name.clone())),
+          .TupleV0(c) => {
+            out.push(.Symbol(c.name.clone()))
+            for type in c.type_ { out.push(d.value(type)) }
+          },
+        }
+        return .Vec(.Some(out))
+      },
+      .UdtEnumV0(e) if e.name == name => return .U32(if d.below(20) == 0 { d.word().to_u32() } else { e.cases[d.below(e.cases.len())].value }),
+      .UdtErrorEnumV0(e) if e.name == name => return .SError(.Contract(d.word().to_u32())),
+      _ => {},
+    }
+  }
+  .Void
+}
+
+/// A network with people, two tokens, twice the contract that it is about, and an asset whose
+/// administrator the first of these is.
+struct World {
+  s: stellar.sandbox.Sandbox
+  people: Vec<stellar.tx.Key>
+  tokens: [stellar.xdr.ScAddress; 2]
+  contracts: [stellar.xdr.ScAddress; 2]
+  asset: stellar.xdr.ScAddress
+  // the hash of what the contract runs
+  code: str
+}
+
+fn World.new(token: [u8], contract: [u8], args: str) -> World needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails {
+  stellar.sandbox.Problem, stellar.sandbox.Refusal, stellar.values.Unreadable, stellar.wasm.Refused
+} {
+  let s = stellar.sandbox.Sandbox.new(stellar.apply.NEWEST)?
+  let people = [stellar.sandbox.person("$i") for i in 0..3]
+  for person in people { s.fund(person)? }
+  let coin = stellar.wasm.read_interface(token)?
+  let me = stellar.values.show_address(people[0].address())
+  let settings = read_args(coin, "__constructor", "[\"$me\",7,\"Coin\",\"COIN\"]")?
+  let tokens = [s.deploy(people[0], token, settings)?, s.deploy(people[0], token, settings)?]
+  for address in tokens {
+    for person in people {
+      let much = read_args(coin, "mint", "[\"${stellar.values.show_address(person.address())}\",\"9000000000000000000000000000000\"]")?
+      let _ = s.call(people[0], address, "mint", much, people)?
+    }
+  }
+  let interface = stellar.wasm.read_interface(contract)?
+  let given: Vec<stellar.xdr.ScVal> = []
+  if interface.function("__constructor") is .Some(_) {
+    let json = args.replace("@me", me).replace("@one", stellar.values.show_address(tokens[0])).replace("@two", stellar.values.show_address(tokens[1]))
+    given = read_args(interface, "__constructor", json)?
+  }
+  let contracts = [s.deploy(people[0], contract, given)?, s.deploy(people[0], contract, given)?]
+  let named = stellar.values.read_asset("GOLD:${stellar.values.show_address(people[1].address())}") ?? fail stellar.sandbox.Problem { text: "this is no asset" }
+  let asset = s.deploy_asset(people[1], named)?
+  let about = stellar.wasm.asset()
+  let _ = s.call(people[2], asset, "trust", read_args(about, "trust", "[\"${stellar.values.show_address(people[2].address())}\"]")?, [])?
+  let _ = s.call(people[1], asset, "set_admin", read_args(about, "set_admin", "[\"${stellar.values.show_address(contracts[0])}\"]")?, [])?
+  World { s, people, tokens, contracts, asset, code: hash_of(contract) }
+}
+
+// what a call does, as text, or why it is refused
+fn World.does(mut w: World, name: str, args: Vec<stellar.xdr.ScVal>) -> Result<str, str> needs { stellar.apply.Contracts, stellar.apply.Rehearsals } {
+  let done = w.s.call(w.people[0], w.contracts[0], name, args, w.people) catch {
+    stellar.sandbox.Refusal { error, .. } => return .Err(stellar.values.explain(error)),
+    stellar.sandbox.Problem { text } => return .Err(text),
+  }
+  .Ok(told(done.value, done.events).replace(w.code, "its code"))
+}
+
+/// What counts as the same when both contracts refuse something.
+@derive(Copy, Eq)
+enum Reasons { Same, Any }
+
+const STEPS_EACH: u64 = 200
+
+const STARTS: [(str, str); 6] = [
+  ("counter", ""), ("token", r#"["@me",7,"A coin","COIN"]"#), ("pool", r#"["@one","@two"]"#),
+  ("account", r#"[{"keys":["000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"],"needed":1}]"#),
+  ("exercise", r#"["@me",5]"#), ("tour", ""),
+]
+
+// Asks two contracts for the same things, whatever they are. Gives the first difference, and
+// how many calls did something.
+fn compare(name: str, one: [u8], other: [u8], token: [u8], start: str, reasons: Reasons) -> (str, u64) needs { stellar.apply.Contracts, stellar.apply.Rehearsals } fails {
+  stellar.sandbox.Problem, stellar.sandbox.Refusal, stellar.values.Unreadable, stellar.wasm.Refused
+} {
+  let interface = stellar.wasm.read_interface(one)?
+  let functions = [f.clone() for f in interface.functions if !std.text.from_utf8_lossy(f.name).starts_with("__")]
+  let (a, b) = (World.new(token, one, start)?, World.new(token, other, start)?)
+  let addresses = [person.address() for person in a.people]
+  addresses.append_copy(a.tokens.to_vec())
+  addresses.append_copy(a.contracts.to_vec())
+  addresses.push(a.asset)
+  let d = Dice { state: 88_172_645_463_325_252, addresses, types: interface.types }
+  let good: u64 = 0
+  for step in 0..STEPS_EACH {
+    let f = functions[d.below(functions.len())]
+    let function = std.text.from_utf8_lossy(f.name)
+    let args = [d.value(input.type_) for input in f.inputs]
+    let (first, second) = match (a.does(function, args), b.does(function, args)) {
+      (.Ok(x), .Ok(y)) => {
+        good += 1
+        (x, y)
+      },
+      (.Err(x), .Err(y)) => if reasons == .Any { continue } else { (x, y) },
+      (.Ok(x), .Err(y)) => (x, "refused: $y"),
+      (.Err(x), .Ok(y)) => ("refused: $x", y),
+    }
+    if first != second { return ("$name, step $step: $function(${std.text.join([stellar.values.show(x) for x in args], ", ")})\n  $first\n  $second", good) }
+  }
+  ("", good)
+}
+
+test "making a contract small changes nothing of what it does" {
+  provide { stellar.testing.Local } {
+    let token = stellar.build.build("token", FOLDER)?
+    for (name, start) in STARTS {
+      let raw = stellar.build.compile(name, FOLDER)?
+      let (small, whole) = (stellar.wasm.finish(raw, [])?.contract, stellar.wasm.finish_as_it_is(raw, [])?.contract)
+      assert small.len() < whole.len()
+      let (difference, good) = compare(name, small, whole, token, start, .Same)?
+      assert difference == "" && good > 20
+    }
+  }
+}
+
+test "a contract from another language does the same with less code" {
+  provide { stellar.testing.Local } {
+    let token = std.sys.Fs.read("proof/testdata/official/token.wasm")?
+    for (name, start) in STARTS {
+      let whole = std.sys.Fs.read("proof/testdata/official/$name.wasm")?
+      let less = stellar.wasm.shrink(whole)?
+      assert stellar.wasm.memory(less)? < stellar.wasm.memory(whole)?
+      let (difference, good) = compare(name, less, whole, token, start, .Same)?
+      assert difference == "" && good > 20
+    }
+  }
+}
+
+test "a contract in Blood does what its twin does, whatever it is asked" {
+  provide { stellar.testing.Local } {
+    let token = stellar.build.build("token", FOLDER)?
+    for (name, start) in STARTS {
+      let ours = stellar.build.build(name, FOLDER)?
+      let theirs = std.sys.Fs.read("proof/testdata/official/$name.wasm")?
+      // the official library looks at some points and numbers itself, where ours asks the host
+      let (difference, good) = compare(name, ours, theirs, token, start, if name == "tour" { .Any } else { .Same })?
+      assert difference == "" && good > 20
+    }
+  }
+}

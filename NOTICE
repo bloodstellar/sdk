@@ -1,0 +1,11 @@
+Blood Stellar
+Copyright 2026 The Blood Stellar authors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The contracts in bench/contracts and proof/testdata/official are built with soroban-sdk, Copyright
+Stellar Development Foundation, licensed under the Apache License 2.0.
+https://github.com/stellar/rs-soroban-sdk
+
+lib/host.blood is generated from the interface in soroban-env-common, Copyright Stellar Development
+Foundation, licensed under the Apache License 2.0. https://github.com/stellar/rs-soroban-env

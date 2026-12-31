@@ -1,0 +1,114 @@
+namespace stellar.sdk
+
+/// A single value that a contract keeps, under a name.
+///
+///     const ADMIN: stellar.sdk.Item<stellar.sdk.Address> = stellar.sdk.Item.instance("Admin")
+///
+/// `instance` keeps it with the contract itself: every call reads all of that at once,
+/// so it is for the few things that every call needs. `persistent` keeps it apart; when
+/// its life ends it is archived and can be restored. `temporary` keeps it for a while,
+/// and then it is gone.
+@derive(Copy)
+pub struct Item<V> { priv name: Name, priv durability: Durability }
+
+/// Many values of the same kind, each under a key of its own.
+///
+///     const BALANCES: stellar.sdk.Table<stellar.sdk.Address, stellar.sdk.I128> = stellar.sdk.Table.persistent("Balance")
+@derive(Copy)
+pub struct Table<K, V> { priv name: Name, priv durability: Durability }
+
+// a short name is a value already, a longer one has to be made each time
+@derive(Copy)
+struct Name { short: u64, long: [u8; 32], len: u64 }
+
+fn Name.of(name: str) -> Name {
+  let out = Name { short: 0, long: [0; 32], len: name.len() }
+  if is_short(name) { out.short = symbol(name).val.bits } else { for i in 0..name.len() { out.long[i] = name.byte(i) } }
+  out
+}
+
+@inline(always)
+fn Name.val(n: Name) -> Val needs { Env } {
+  Val { bits: if n.short != 0 { n.short } else { Env.symbol_new_from_linear_memory(n.long[..n.len]) } }
+}
+
+pub fn Item.instance<V>(name: str) -> Item<V> { Item { name: Name.of(name), durability: .Instance } }
+
+pub fn Item.persistent<V>(name: str) -> Item<V> { Item { name: Name.of(name), durability: .Persistent } }
+
+pub fn Item.temporary<V>(name: str) -> Item<V> { Item { name: Name.of(name), durability: .Temporary } }
+
+pub fn Item.has<V>(item: Item<V>) -> bool needs { Env, Storage } { Storage.has(item.name.val(), item.durability) }
+
+/// The value, if there is one.
+pub fn Item.get<V: Value>(item: Item<V>) -> Option<V> needs { Env, Storage } { stored<V>(item.name.val(), item.durability) }
+
+/// The value of an item that always has one, such as what the constructor puts there.
+/// Stops the contract if it has none.
+pub fn Item.read<V: Value>(item: Item<V>) -> V needs { Env, Storage } { Storage.get(item.name.val(), item.durability).read<V>() }
+
+pub fn Item.put<V: Value>(item: Item<V>, value: V) needs { Env, Storage } { Storage.put(item.name.val(), val(value), item.durability) }
+
+pub fn Item.remove<V>(item: Item<V>) needs { Env, Storage } { Storage.remove(item.name.val(), item.durability) }
+
+/// If the entry has `low` ledgers left or fewer, gives it `to` ledgers. What the
+/// contract keeps with itself lives as long as the contract: `Storage.extend_contract`.
+pub fn Item.extend<V>(item: Item<V>, low: u32, to: u32) needs { Env, Storage } {
+  Storage.extend(item.name.val(), item.durability, low, to)
+}
+
+/// Gives the entry `to` ledgers if that is at least `least` more than it has, but never more
+/// than `most` at once. Since version 26.
+pub fn Item.extend_within<V>(item: Item<V>, to: u32, least: u32, most: u32) needs { Env, Storage } {
+  Storage.extend_within(item.name.val(), item.durability, to, least, most)
+}
+
+pub fn Table.instance<K, V>(name: str) -> Table<K, V> { Table { name: Name.of(name), durability: .Instance } }
+
+pub fn Table.persistent<K, V>(name: str) -> Table<K, V> { Table { name: Name.of(name), durability: .Persistent } }
+
+pub fn Table.temporary<K, V>(name: str) -> Table<K, V> { Table { name: Name.of(name), durability: .Temporary } }
+
+pub fn Table.has<K: Value, V>(table: Table<K, V>, key: K) -> bool needs { Env, Storage } {
+  Storage.has(table.name.under(key), table.durability)
+}
+
+/// The value under `key`, if there is one.
+pub fn Table.get<K: Value, V: Value>(table: Table<K, V>, key: K) -> Option<V> needs { Env, Storage } {
+  stored<V>(table.name.under(key), table.durability)
+}
+
+/// The value under a `key` that surely has one. Stops the contract if it has none.
+pub fn Table.read<K: Value, V: Value>(table: Table<K, V>, key: K) -> V needs { Env, Storage } {
+  Storage.get(table.name.under(key), table.durability).read<V>()
+}
+
+pub fn Table.put<K: Value, V: Value>(table: Table<K, V>, key: K, value: V) needs { Env, Storage } {
+  Storage.put(table.name.under(key), val(value), table.durability)
+}
+
+pub fn Table.remove<K: Value, V>(table: Table<K, V>, key: K) needs { Env, Storage } {
+  Storage.remove(table.name.under(key), table.durability)
+}
+
+/// If the entry has `low` ledgers left or fewer, gives it `to` ledgers.
+pub fn Table.extend<K: Value, V>(table: Table<K, V>, key: K, low: u32, to: u32) needs { Env, Storage } {
+  Storage.extend(table.name.under(key), table.durability, low, to)
+}
+
+/// Gives the entry `to` ledgers if that is at least `least` more than it has, but never more
+/// than `most` at once. Since version 26.
+pub fn Table.extend_within<K: Value, V>(table: Table<K, V>, key: K, to: u32, least: u32, most: u32) needs { Env, Storage } {
+  Storage.extend_within(table.name.under(key), table.durability, to, least, most)
+}
+
+// the same form as an enum with the name as its case and the key inside
+fn Name.under<K: Value>(n: Name, key: K) -> Val needs { Env } {
+  let words = [n.val().bits, val(key).bits]
+  Val { bits: Env.vec_new_from_linear_memory(words) }
+}
+
+fn stored<V: Value>(key: Val, durability: Durability) -> Option<V> needs { Env, Storage } {
+  if !Storage.has(key, durability) { return .None }
+  .Some(Storage.get(key, durability).read<V>())
+}

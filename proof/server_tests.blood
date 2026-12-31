@@ -1,0 +1,322 @@
+namespace proof
+
+/// The answer of a server to a question, without what is around it.
+fn ask(method: str, params: str) -> std.json.Value needs { stellar.client.Server } fails { stellar.client.Problem } {
+  let answer = stellar.client.Server.ask("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"$method\",\"params\":$params}")?
+  let v = std.json.Value.parse(answer) catch { _ => fail stellar.client.Problem { text: "no JSON: $answer" } }
+  v.get("result") ?? (v.get("error") ?? .Null)
+}
+
+/// Which names and kinds of values an answer has, in their order.
+fn shape(v: std.json.Value) -> str {
+  match v {
+    .Null => "null",
+    .Bool { .. } => "flag",
+    .Number { .. } => "number",
+    .Str { .. } => "text",
+    .List { .. } => {
+      let kinds: Vec<str> = []
+      for i in 0..v.len() {
+        let kind = shape(v.at(i) ?? .Null)
+        if !kinds.contains(kind) { kinds.push(kind) }
+      }
+      "[${std.text.join(kinds, "|")}]"
+    },
+    .Object { keys, values } => "{${std.text.join(["${keys[i]}:${shape(values[i])}" for i in 0..keys.len()], ",")}}",
+  }
+}
+
+fn text_at(v: std.json.Value, name: str) -> str { (v.get(name) ?? .Null).as_str() ?? "" }
+
+fn number_at(v: std.json.Value, name: str) -> u64 { (v.get(name) ?? .Null).as_u64() ?? 0 }
+
+fn items_at(v: std.json.Value, name: str) -> Vec<std.json.Value> {
+  let list = v.get(name) ?? .Null
+  [list.at(i) ?? .Null for i in 0..list.len()]
+}
+
+fn base64(write: (mut Vec<u8>) -> () fails E) -> str fails E {
+  let bytes: Vec<u8> = []
+  write(mut bytes)?
+  std.enc.base64_str(bytes, .Standard)
+}
+
+/// A transaction with one operation. `data` is what it asks for, in its text, or nothing.
+fn order(
+  network: stellar.client.Network,
+  by: stellar.tx.Key,
+  body: stellar.xdr.OperationBody,
+  data: Option<stellar.xdr.SorobanTransactionData>,
+) -> str needs { stellar.client.Server } fails { stellar.client.Problem, stellar.xdr.Error } {
+  let fee: i64 = if data is .Some(d) { 100 + d.resource_fee } else { 100 }
+  let tx = stellar.xdr.Transaction {
+    source_account: .Ed25519(by.public()),
+    fee: fee.to_u32(),
+    seq_num: network.account(by.id())?.seq_num + 1,
+    cond: .None,
+    memo: .None,
+    operations: [stellar.xdr.Operation { source_account: .None, body: body.clone() }],
+    ext: if data is .Some(d) { .V1(d.clone()) } else { .V0 },
+  }
+  let envelope = by.seal(network.id, tx)?
+  base64({ mut out => stellar.xdr.TransactionEnvelope.write(envelope, mut out)? })?
+}
+
+fn calling(contract: stellar.xdr.ScAddress, name: str, args: Vec<stellar.xdr.ScVal>) -> stellar.xdr.OperationBody {
+  let call = stellar.xdr.InvokeContractArgs { contract_address: contract, function_name: std.bytes.of_str(name), args: args.clone() }
+  .InvokeHostFunction(stellar.xdr.InvokeHostFunctionOp { host_function: .InvokeContract(call), auth: [] })
+}
+
+fn instance_of(contract: stellar.xdr.ScAddress) -> stellar.xdr.LedgerKey {
+  .ContractData(stellar.xdr.LedgerKeyContractData { contract, key: .LedgerKeyContractInstance, durability: .Persistent })
+}
+
+fn paying_for(key: stellar.xdr.LedgerKey, is_back: bool) -> stellar.xdr.SorobanTransactionData {
+  let keys: Vec<stellar.xdr.LedgerKey> = [key.clone()]
+  let footprint = if is_back { stellar.xdr.LedgerFootprint { read_only: [], read_write: keys } } else { stellar.xdr.LedgerFootprint { read_only: keys, read_write: [] } }
+  stellar.xdr.SorobanTransactionData {
+    ext: .V0,
+    resources: stellar.xdr.SorobanResources { footprint, instructions: 0, disk_read_bytes: 0, write_bytes: 0 },
+    resource_fee: 0,
+  }
+}
+
+/// Tries an operation that only pays for something, and then sends it with what that takes.
+fn pay_for(
+  network: stellar.client.Network,
+  by: stellar.tx.Key,
+  body: stellar.xdr.OperationBody,
+  key: stellar.xdr.LedgerKey,
+) -> str needs { stellar.client.Server } fails { stellar.client.Problem, stellar.xdr.Error } {
+  let draft = order(network, by, body, .Some(paying_for(key, body is .RestoreFootprint(_))))?
+  let tried = ask("simulateTransaction", "{\"transaction\":\"$draft\"}")?
+  if text_at(tried, "error") != "" { return text_at(tried, "error") }
+  let data = stellar.xdr.SorobanTransactionData.decode(std.enc.base64_decode_vec(text_at(tried, "transactionData"), .Standard) ?? [])?
+  let sent = ask("sendTransaction", "{\"transaction\":\"${order(network, by, body, .Some(data))?}\"}")?
+  let done = ask("getTransaction", "{\"hash\":\"${text_at(sent, "hash")}\"}")?
+  "${text_at(sent, "status")} ${text_at(done, "status")} ${shape(tried)}"
+}
+
+const WINDOW: str = "latestLedger:number,latestLedgerCloseTime:text,oldestLedger:number,oldestLedgerCloseTime:text"
+const PAPERS: str = "status:text,txHash:text,applicationOrder:number,feeBump:flag,envelopeXdr:text,resultXdr:text,resultMetaXdr:text"
+const EVENT: str = "{type:text,ledger:number,ledgerClosedAt:text,contractId:text,id:text,operationIndex:number,transactionIndex:number,txHash:text,topic:[text],value:text}"
+
+test "answers have the form of those of the official server" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+    let anna = stellar.sandbox.person("anna")
+    let network = stellar.client.connect()?
+    network.fund(anna.id())?
+    let counter = network.deploy(anna, stellar.build.build("counter", FOLDER)?, [])?
+    let _ = network.call(anna, counter, "increment", [], [])?
+
+    let stats = "{max:text,min:text,mode:text,p10:text,p20:text,p30:text,p40:text,p50:text,p60:text,p70:text,p80:text,p90:text,p95:text,p99:text,transactionCount:text,ledgerCount:number}"
+    for (method, wanted) in [
+      ("getHealth", "{status:text,$WINDOW,ledgerRetentionWindow:number}"),
+      ("getNetwork", "{friendbotUrl:text,passphrase:text,protocolVersion:number}"),
+      ("getVersionInfo", "{version:text,commitHash:text,buildTimestamp:text,captiveCoreVersion:text,protocolVersion:number}"),
+      ("getLatestLedger", "{id:text,protocolVersion:number,sequence:number,closeTime:text,headerXdr:text,metadataXdr:text}"),
+      ("getFeeStats", "{sorobanInclusionFee:$stats,inclusionFee:$stats,latestLedger:number}"),
+      ("getNothing", "{code:number,message:text}"),
+    ] { assert shape(ask(method, "null")?) == wanted }
+
+    // the gift, the file, the contract and the call
+    let all = ask("getTransactions", "{\"startLedger\":2}")?
+    let list = items_at(all, "transactions")
+    assert list.len() == 4
+    let gift = "{$PAPERS,events:{transactionEventsXdr:[text],contractEventsXdr:[[text]]},ledger:number,createdAt:number}"
+    let file = "{$PAPERS,events:{transactionEventsXdr:[text],contractEventsXdr:[[]]},ledger:number,createdAt:number}"
+    let call = "{$PAPERS,diagnosticEventsXdr:[text],events:{transactionEventsXdr:[text],contractEventsXdr:[[]]},ledger:number,createdAt:number}"
+    assert shape(all) == "{transactions:[$gift|$file|$call],latestLedger:number,latestLedgerCloseTimestamp:number,oldestLedger:number,oldestLedgerCloseTimestamp:number,cursor:text}"
+    let one = ask("getTransaction", "{\"hash\":\"${text_at(list[3], "txHash")}\"}")?
+    assert shape(one) == "{$WINDOW,$PAPERS,diagnosticEventsXdr:[text],events:{transactionEventsXdr:[text],contractEventsXdr:[[]]},ledger:number,createdAt:text}"
+    let none = ask("getTransaction", "{\"hash\":\"${std.enc.hex_str([0u8; 32])}\"}")?
+    assert shape(none) == "{$WINDOW,status:text,txHash:text,applicationOrder:number,feeBump:flag,events:{},ledger:number,createdAt:text}"
+    assert text_at(none, "status") == "NOT_FOUND"
+    let events = ask("getEvents", "{\"startLedger\":2}")?
+    assert shape(events) == "{events:[$EVENT],cursor:text,$WINDOW}"
+
+    let key = base64({ mut out => stellar.xdr.LedgerKey.write(instance_of(counter), mut out)? })?
+    assert shape(ask("getLedgerEntries", "{\"keys\":[\"$key\"]}")?) == "{entries:[{key:text,xdr:text,lastModifiedLedgerSeq:number,liveUntilLedgerSeq:number,extXdr:text}],latestLedger:number}"
+
+    let (known, results) = ("{transactionData:text,events:[text],minResourceFee:text", "results:[{auth:[],xdr:text}]")
+    let tries = [
+      ("increment", "$known,$results,stateChanges:[{type:text,key:text,before:text,after:text}],latestLedger:number}"),
+      ("count", "$known,$results,latestLedger:number}"),
+      ("nothing", "{error:text,events:[text],latestLedger:number}"),
+    ]
+    for (function, wanted) in tries {
+      let draft = order(network, anna, calling(counter, function, []), .None)?
+      assert shape(ask("simulateTransaction", "{\"transaction\":\"$draft\"}")?) == wanted
+    }
+    let payment: stellar.xdr.OperationBody = .Payment(stellar.xdr.PaymentOp { destination: .Ed25519(anna.public()), asset: .Native, amount: 1 })
+    let draft = order(network, anna, payment, .None)?
+    assert shape(ask("simulateTransaction", "{\"transaction\":\"$draft\"}")?) == "{error:text,latestLedger:number}"
+    let sent = "status:text,hash:text,latestLedger:number,latestLedgerCloseTime:text"
+    assert shape(ask("sendTransaction", "{\"transaction\":\"$draft\"}")?) == "{$sent}"
+
+    let two = stellar.client.Server.ask("[{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"getNetwork\"},{\"jsonrpc\":\"2.0\",\"id\":2}]")?
+    assert shape(std.json.Value.parse(two)?) == "[{jsonrpc:text,id:text,result:{friendbotUrl:text,passphrase:text,protocolVersion:number}}|{jsonrpc:text,id:number,error:{code:number,message:text}}]"
+  }
+}
+
+test "what no ledger would take closes none" {
+  provide { stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+    let (anna, ben) = (stellar.sandbox.person("anna"), stellar.sandbox.person("ben"))
+    let network = stellar.client.connect()?
+    network.fund(anna.id())?
+    let gift: stellar.xdr.OperationBody = .Payment(stellar.xdr.PaymentOp { destination: .Ed25519(anna.public()), asset: .Native, amount: 1 })
+    let draft = order(network, anna, gift, .None)?
+    let first = ask("sendTransaction", "{\"transaction\":\"$draft\"}")?
+    assert text_at(first, "status") == "PENDING"
+    let ledger = network.latest()?
+    let again = ask("sendTransaction", "{\"transaction\":\"$draft\"}")?
+    assert text_at(again, "status") == "DUPLICATE" && text_at(again, "hash") == text_at(first, "hash")
+
+    // the number has been used, somebody else signed it, or it came too late
+    let envelope = stellar.xdr.TransactionEnvelope.decode(std.enc.base64_decode_vec(draft, .Standard)?)?
+    let tx = stellar.tx.transaction(envelope)
+    let used = stellar.xdr.Transaction { fee: 101, ..tx.clone() }
+    let next = stellar.xdr.Transaction { seq_num: tx.seq_num + 1, ..tx.clone() }
+    let late = stellar.xdr.Transaction { cond: .Time(stellar.xdr.TimeBounds { min_time: 0, max_time: 5 }), ..next.clone() }
+    let poor = stellar.xdr.Transaction { fee: 99, ..next.clone() }
+    for (by, tx, wanted) in [
+      (anna, used, "another transaction of the account came first"),
+      (ben, next, "the signatures are not the right ones"),
+      (anna, late, "it came too late"),
+      (anna, poor, "it offers less than the network wants"),
+    ] {
+      let sealed = by.seal(network.id, tx)?
+      let raw = base64({ mut out => stellar.xdr.TransactionEnvelope.write(sealed, mut out)? })?
+      let refused = ask("sendTransaction", "{\"transaction\":\"$raw\"}")?
+      assert text_at(refused, "status") == "ERROR"
+      let result = stellar.xdr.TransactionResult.decode(std.enc.base64_decode_vec(text_at(refused, "errorResultXdr"), .Standard)?)?
+      assert stellar.tx.explain(result.result) == wanted
+      assert text_at(ask("getTransaction", "{\"hash\":\"${text_at(refused, "hash")}\"}")?, "status") == "NOT_FOUND"
+    }
+    assert network.latest()? == ledger
+  }
+}
+
+/// Asks for events, and tells which contract topics came back.
+fn heard(params: str) -> Vec<str> needs { stellar.client.Server } fails { stellar.client.Problem, stellar.xdr.Error } {
+  let answer = ask("getEvents", params)?
+  if text_at(answer, "message") != "" { return [text_at(answer, "message")] }
+  let out: Vec<str> = []
+  for event in items_at(answer, "events") {
+    let first = items_at(event, "topic")[0].as_str() ?? ""
+    out.push(stellar.values.show(stellar.xdr.ScVal.decode(std.enc.base64_decode_vec(first, .Standard) ?? [])?))
+  }
+  out
+}
+
+fn topic(value: stellar.xdr.ScVal) -> str fails { stellar.xdr.Error } { base64({ mut out => stellar.xdr.ScVal.write(value, mut out)? })? }
+
+test "events are found by contract, topic and place" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+    let wasm = stellar.build.build("token", FOLDER)?
+    let interface = stellar.wasm.read_interface(wasm)?
+    let anna = stellar.sandbox.person("anna")
+    let network = stellar.client.connect()?
+    network.fund(anna.id())?
+    let a = stellar.values.show_address(anna.address())
+    let token = network.deploy(anna, wasm, read_args(interface, "__constructor", "[\"$a\",7,\"A coin\",\"COIN\"]")?)?
+    let _ = network.call(anna, token, "mint", read_args(interface, "mint", "[\"$a\",1000]")?, [])?
+    let sent = network.call(anna, token, "transfer", read_args(interface, "transfer", "[\"$a\",\"$a\",300]")?, [])?
+    let ledger = (sent.transaction ?? stellar.client.Transaction { hash: [0; 32], ledger: 0, fee: 0 }).ledger
+
+    let own = "\"contractIds\":[\"${stellar.values.show_address(token)}\"]"
+    let (mint, transfer) = (topic(.Symbol(b"mint".to_vec()))?, topic(.Symbol(b"transfer".to_vec()))?)
+    let person = topic(.Address(anna.address()))?
+    let cases: Vec<(str, Vec<str>)> = [
+      ("{$own}", ["\"mint\"", "\"transfer\""]),
+      ("{$own,\"type\":\"contract\"}", ["\"mint\"", "\"transfer\""]),
+      ("{$own,\"type\":\"system\"}", []),
+      ("{$own,\"topics\":[[\"$mint\",\"*\"]]}", ["\"mint\""]),
+      ("{$own,\"topics\":[[\"$transfer\",\"*\"]]}", []),
+      ("{$own,\"topics\":[[\"$transfer\",\"**\"]]}", ["\"transfer\""]),
+      ("{$own,\"topics\":[[\"*\",\"*\",\"$person\"]]}", ["\"transfer\""]),
+      ("{$own,\"topics\":[[\"$mint\",\"**\"],[\"$transfer\",\"**\"]]}", ["\"mint\"", "\"transfer\""]),
+      ("{\"topics\":[[\"$mint\",\"**\"]]},{$own,\"topics\":[[\"$transfer\",\"**\"]]}", ["\"mint\"", "\"transfer\""]),
+      ("{$own,\"topics\":[[\"**\",\"$mint\"]]}", ["`**` can only be the last of the topics"]),
+      ("{\"type\":\"diagnostic\"}", ["the type of an event is `contract` or `system`, not `diagnostic`"]),
+      ("{\"contractIds\":[\"$a\"]}", ["this is no contract: `$a`"]),
+      ("{},{},{},{},{},{}", ["`filters` can have 5 items at most"]),
+    ]
+    for (filters, wanted) in cases { assert heard("{\"startLedger\":2,\"filters\":[$filters]}")? == wanted }
+    // the last ledger is the first one that is left out
+    let until = "{\"startLedger\":2,\"endLedger\":$ledger,\"filters\":[{$own}]}"
+    assert heard(until)? == ["\"mint\""]
+    assert heard("{\"startLedger\":${ledger + 1}}")? == ["startLedger must be within the ledger range: 2 - $ledger"]
+    assert heard("{\"startLedger\":2,\"pagination\":{\"cursor\":\"1-1\"}}")? == ["`startLedger` and `cursor` cannot both be there"]
+    assert heard("{\"pagination\":{\"cursor\":\"here\"}}")? == ["the cursor is no place in the history"]
+    assert heard("{\"startLedger\":2,\"pagination\":{\"limit\":10001}}")? == ["`limit` has to be from 1 to 10000"]
+
+    // page by page, it is the same list
+    let whole = [text_at(event, "id") for event in items_at(ask("getEvents", "{\"startLedger\":2}")?, "events")]
+    let (pieces, next) = (Vec.new<str>(), "\"startLedger\":2,\"pagination\":{\"limit\":3}")
+    for _ in 0..whole.len() {
+      let page = ask("getEvents", "{$next}")?
+      for event in items_at(page, "events") { pieces.push(text_at(event, "id")) }
+      next = "\"pagination\":{\"limit\":3,\"cursor\":\"${text_at(page, "cursor")}\"}"
+    }
+    assert whole.len() > 6 && pieces == whole
+    let hashes = [text_at(item, "txHash") for item in items_at(ask("getTransactions", "{\"startLedger\":2}")?, "transactions")]
+    let (seen, next) = (Vec.new<str>(), "\"startLedger\":2,\"pagination\":{\"limit\":2}")
+    for _ in 0..hashes.len() {
+      let page = ask("getTransactions", "{$next}")?
+      for item in items_at(page, "transactions") { seen.push(text_at(item, "txHash")) }
+      next = "\"pagination\":{\"limit\":2,\"cursor\":\"${text_at(page, "cursor")}\"}"
+    }
+    assert hashes.len() == 5 && seen == hashes
+  }
+}
+
+fn open(page: str) -> str needs { stellar.client.Server } {
+  try { let _ = stellar.client.Server.get("sandbox:/$page")?; "fine" } catch { why => why.text }
+}
+
+test "time goes by when someone wants it, and what is archived comes back" {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+    let anna = stellar.sandbox.person("anna")
+    let network = stellar.client.connect()?
+    network.fund(anna.id())?
+    let counter = network.deploy(anna, stellar.build.build("counter", FOLDER)?, [])?
+    let longer: stellar.xdr.OperationBody = .ExtendFootprintTtl(stellar.xdr.ExtendFootprintTtlOp { ext: .V0, extend_to: 2_500_000 })
+    let back: stellar.xdr.OperationBody = .RestoreFootprint(stellar.xdr.RestoreFootprintOp { ext: .V0 })
+    let key = instance_of(counter)
+    let fine = "PENDING SUCCESS {transactionData:text,minResourceFee:text,latestLedger:number}"
+
+    let start = network.latest()?
+    assert open("wait?ledgers=2100000") == "fine"
+    assert network.latest()? == start + 2_100_000
+    assert pay_for(network, anna, longer, key)? == "something has to be taken back before it can be paid for longer"
+    assert pay_for(network, anna, back, key)? == fine
+    assert pay_for(network, anna, longer, key)? == fine
+    let counted = network.call(anna, counter, "increment", [], [])?
+    assert stellar.values.show(counted.value) == "1"
+    // the contract still lasts, but its code does not, and comes back with the call
+    assert open("wait?ledgers=2200000") == "fine"
+    let counted = network.call(anna, counter, "increment", [], [])?
+    assert stellar.values.show(counted.value) == "2"
+
+    let before = number_of_time(ask("getHealth", "null")?)
+    assert open("wait?seconds=86400") == "fine"
+    assert number_of_time(ask("getHealth", "null")?) >= before + 86_400
+
+    let a = stellar.values.show_address(anna.address())
+    assert open("friendbot?addr=$a") == "fine"
+    assert open("friendbot?addr=$a") == "account already funded to starting balance (createAccountAlreadyExist)"
+    let c = stellar.values.show_address(counter)
+    for _ in 0..2 { assert open("friendbot?addr=$c") == "fine" }
+    let lumens = network.asset_address(.Native)?
+    let held = network.look(lumens, "balance", [.Address(counter)])?
+    assert stellar.values.show(held.value) == "\"200000000000\""
+
+    assert open("friendbot?addr=anna") == "`anna` is no address"
+    assert open("wait?ledgers=soon") == "`soon` is no number"
+    assert open("wait?ledgers=6307201") == "no more than 6307200 can go by at once"
+    assert open("other") == "there is nothing at sandbox:/other"
+  }
+}
+
+fn number_of_time(health: std.json.Value) -> u64 { std.text.parse_u64(text_at(health, "latestLedgerCloseTime")) ?? 0 }

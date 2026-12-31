@@ -1,0 +1,116 @@
+namespace stellar.build
+
+/// Why there is no file of the contract.
+@derive(Show)
+pub struct Problem { pub text: str }
+
+/// The version of this library, which every contract carries in its file.
+pub const VERSION: str = "0.1.0"
+
+// enough for what a contract keeps while it runs, and small enough for one page of memory
+const STACK: str = "32768"
+
+// where the linker can be without being on the search path
+const LINKERS: [str; 3] = [
+  "/opt/homebrew/opt/lld/bin/wasm-ld",
+  "/usr/local/opt/lld/bin/wasm-ld",
+  "/usr/lib/llvm-23/bin/wasm-ld",
+]
+
+// where only an older one is installed, the compiler uses the LLVM that came with it, and
+// the contract it makes stops at the first call
+const OLDEST_LINKER: u64 = 23
+
+const LINK: str = """
+  #!/bin/sh
+  for argument; do
+    shift
+    [ "$$argument" != --strip-all ] || argument=--strip-debug
+    set -- "$$@" "$$argument"
+  done
+  exec 'LINKER' --allow-undefined "$$@"
+
+  """
+
+// the compiler only knows that the description of the contract could not be made
+const SAME_NAME: str = "Two types of the contract have the same name, and others know them by that name alone.\n"
+
+/// Builds the package of a contract, and gives the bytes for the ledger. `folder` is for
+/// what is only needed on the way.
+pub fn build(package: str, folder: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+  finish(compile(package, folder)?, [])?.contract
+}
+
+/// Builds the package of a contract, and gives what the compiler wrote.
+pub fn compile(package: str, folder: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+  std.sys.Fs.make_dir_all(folder) catch { why => fail Problem { text: "cannot make $folder: $why" } }
+  // others may build the same package at the same time
+  let (process, count) = std.sys.Fs.temp_seed(package)
+  let raw_path = std.path.join(folder, "$package.$process-$count.raw.wasm")
+  let link_path = std.path.join(folder, "$package.$process-$count.link.sh")
+  let raw = try compile_to(package, raw_path, link_path)
+  for path in [raw_path, link_path] { std.sys.Fs.remove(path) ?? () }
+  raw?
+}
+
+fn compile_to(package: str, raw_path: str, link_path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+  let environment = std.sys.Env.snapshot()
+  let linker = environment.get("BLOOD_WASM_LD") ?? "wasm-ld"
+  if linker == "wasm-ld" { for known in LINKERS { if std.sys.Fs.exists(known) ?? false { linker = known.clone() } } }
+  if linker_release(linker)? is .Some(release) && release < OLDEST_LINKER {
+    fail Problem { text: "`$linker` is LLD $release, and contracts need LLD $OLDEST_LINKER or newer" }
+  }
+  write_linker(link_path, linker) catch { why => fail Problem { text: "cannot write $link_path: $why" } }
+  let link = std.sys.Fs.resolve(link_path) catch { why => fail Problem { text: "cannot find $link_path: $why" } }
+  let settings: Vec<str> = ["BLOOD_CPU=-mno-simd128", "BLOOD_WASM_LD=$link"]
+  for entry in environment.entries_bytes() {
+    let name = std.text.from_utf8_lossy(entry.key)
+    if name != "BLOOD_CPU" && name != "BLOOD_WASM_LD" { settings.push("$name=${std.text.from_utf8_lossy(entry.value)}") }
+  }
+  let compiler = std.sys.command("blood")
+  compiler.args = [
+    "build", package.clone(), "-o", raw_path.clone(), "--emit", "cdylib", "--release", "--lto", "full", "--opt", "z",
+    "--target", "wasm32-unknown", "--wasm-stack-size", STACK.clone(),
+  ].to_vec()
+  compiler.env = .Some(settings)
+  let _ = std.sys.Process.run(compiler) catch {
+    std.sys.Nonzero { output } => {
+      let said = "${output.stdout}${output.stderr}"
+      if said.contains("assertion_failed") && said.contains("_SPEC)") { said.push(SAME_NAME) }
+      fail Problem { text: "$package does not compile:\n$said" }
+    },
+    why => fail Problem { text: "cannot start `blood`: $why" },
+  }
+  std.sys.Fs.read(raw_path) catch { why => fail Problem { text: "cannot read $raw_path: $why" } }
+}
+
+// Nothing when the linker does not tell.
+fn linker_release(linker: str) -> Option<u64> needs { std.sys.Process } fails { Problem } {
+  let asked = std.sys.command(linker)
+  asked.args = ["--version"].to_vec()
+  let told = std.sys.Process.run(asked) catch {
+    std.sys.Nonzero { .. } => return .None,
+    why => fail Problem { text: "cannot start `$linker`: $why" },
+  }
+  let after = std.text.split_once("${told.stdout}", "LLD ") ?? return .None
+  let numbers = std.text.split_once(after.after, ".") ?? return .None
+  .Some(std.text.parse_u64(numbers.before) ?? return .None)
+}
+
+// The functions of the host are not in the file, which the linker has to be told, and a
+// package can say so only for all targets, tests included. The names of functions are kept
+// for those who want to know what takes the room; the finished file is without them.
+fn write_linker(path: str, linker: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc, 0o755)?
+  let written = try std.sys.Fs.write_all(file, std.bytes.of_str(LINK.replace("LINKER", linker)))
+  std.sys.Fs.close(move file)?
+  written?
+}
+
+/// Makes the file for the ledger from what the compiler wrote. `notes` are what everyone can read
+/// in it, besides the version of this library.
+pub fn finish(raw: [u8], notes: Vec<stellar.wasm.Note>) -> stellar.wasm.Finished fails { Problem } {
+  let all: Vec<stellar.wasm.Note> = [stellar.wasm.Note { key: "bloodsdkver", value: VERSION.clone() }]
+  for note in notes { all.push(note.clone()) }
+  try { stellar.wasm.finish(raw, all)? } catch { why => fail Problem { text: why.reason } }
+}

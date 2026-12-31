@@ -1,0 +1,636 @@
+namespace tour
+
+@derive(stellar.sdk.Failure, Copy)
+pub enum Trouble {
+  /// Nobody signs for the contract.
+  Alone
+}
+
+/// The address of an account on another chain.
+@derive(stellar.sdk.Value, Copy)
+@stellar.sdk.Value(bytes: 20)
+pub struct Foreign { pub bytes: stellar.sdk.Bytes }
+
+/// Goes through what a contract can ask of its host.
+@derive(stellar.sdk.Contract)
+pub service Tour {
+  /// What an operation makes of two large numbers, or nothing if it does not fit.
+  fn wide(operation: u32, a: stellar.sdk.U256, b: stellar.sdk.U256, by: u32) -> Option<stellar.sdk.U256>
+
+  fn wide_signed(operation: u32, a: stellar.sdk.I256, b: stellar.sdk.I256, by: u32) -> Option<stellar.sdk.I256>
+
+  /// The same number in other forms.
+  fn forms(a: stellar.sdk.U256) -> (Option<stellar.sdk.U128>, stellar.sdk.Bytes32, stellar.sdk.U256)
+
+  fn forms_signed(a: stellar.sdk.I256) -> (Option<stellar.sdk.I128>, stellar.sdk.Bytes32, stellar.sdk.I256)
+
+  /// A large number out of two halves, and a small one.
+  fn joined(high: stellar.sdk.U128, low: stellar.sdk.U128, small: u32) -> (stellar.sdk.U256, stellar.sdk.U256)
+
+  fn joined_signed(high: stellar.sdk.I128, low: stellar.sdk.U128, small: i32) -> (stellar.sdk.I256, stellar.sdk.I256)
+
+  /// Everything that can be done with bytes, one after the other.
+  fn bytes(data: stellar.sdk.Bytes, i: u32, byte: u32) -> stellar.sdk.Vec<stellar.sdk.Bytes>
+
+  fn look_at(data: stellar.sdk.Bytes, i: u32) -> (u32, bool, u32, u32)
+
+  /// The first and the last byte.
+  fn edges(data: stellar.sdk.Bytes) -> (Option<u32>, Option<u32>)
+
+  fn text(text: stellar.sdk.String, i: u32) -> (u32, stellar.sdk.Bytes, stellar.sdk.String, u32)
+
+  /// How many letters a name has, and what they are.
+  fn letters(name: stellar.sdk.Symbol) -> (u32, stellar.sdk.Bytes)
+
+  fn list(items: stellar.sdk.Vec<u32>, item: u32, i: u32) -> stellar.sdk.Vec<stellar.sdk.Vec<u32>>
+
+  fn ends(items: stellar.sdk.Vec<u32>) -> (Option<u32>, Option<u32>, u32, bool)
+
+  /// Where an item is, seen from both ends, and where it is or belongs in a list that is in
+  /// order.
+  fn places(items: stellar.sdk.Vec<stellar.sdk.Symbol>, item: stellar.sdk.Symbol) -> (Option<u32>, Option<u32>, bool, u32)
+
+  fn map(table: stellar.sdk.Map<stellar.sdk.Symbol, u32>, key: stellar.sdk.Symbol, value: u32) -> stellar.sdk.Vec<stellar.sdk.Map<stellar.sdk.Symbol, u32>>
+
+  fn look_up(table: stellar.sdk.Map<stellar.sdk.Symbol, u32>, key: stellar.sdk.Symbol) -> (Option<u32>, bool, u32, bool)
+
+  /// Keys, values, and both at one place.
+  fn both(table: stellar.sdk.Map<stellar.sdk.Symbol, u32>, i: u32) -> (stellar.sdk.Vec<stellar.sdk.Symbol>, stellar.sdk.Vec<u32>, stellar.sdk.Symbol, u32)
+
+  /// A value as bytes, and back.
+  fn packed(x: stellar.sdk.Val) -> (stellar.sdk.Bytes, stellar.sdk.Val)
+
+  fn address(text: stellar.sdk.String) -> (stellar.sdk.Address, stellar.sdk.String, stellar.sdk.MuxedAddress)
+
+  fn muxed(text: stellar.sdk.String) -> (stellar.sdk.MuxedAddress, stellar.sdk.String, stellar.sdk.Address, Option<u64>)
+
+  /// What is behind an address, after 0 for an account and 1 for a contract, and the address
+  /// that is made of it.
+  fn behind(who: stellar.sdk.Address) -> (u32, stellar.sdk.Bytes32, stellar.sdk.Address)
+
+  /// The first and the last byte of an address elsewhere, and the address.
+  fn foreign(who: Foreign) -> (u32, u32, Foreign)
+
+  /// Writes a word over what is there, from place `i` on.
+  fn written(data: stellar.sdk.Bytes, i: u32) -> stellar.sdk.Bytes
+
+  /// Does something with an asset as its administrator, and says who that is and if `who` can use
+  /// what they have.
+  fn asset(token: stellar.sdk.Address, what: u32, who: stellar.sdk.Address, amount: stellar.sdk.I128) -> (stellar.sdk.Address, bool)
+
+  /// If two values are the same, and which one is first.
+  fn order(a: stellar.sdk.Val, b: stellar.sdk.Val) -> (bool, i32)
+
+  fn chance(seed: stellar.sdk.Bytes32, low: u64, high: u64, items: stellar.sdk.Vec<u32>) -> (stellar.sdk.Bytes, u64, stellar.sdk.Vec<u32>)
+
+  fn moment() -> (u32, u32)
+
+  fn recover(hash: stellar.sdk.Bytes32, signature: stellar.sdk.Bytes64, recovery_id: u32) -> stellar.sdk.Bytes65
+
+  fn passkey(key: stellar.sdk.Bytes65, hash: stellar.sdk.Bytes32, signature: stellar.sdk.Bytes64)
+
+  fn ml_dsa(strength: u32, key: stellar.sdk.Bytes, message: stellar.sdk.Bytes, signature: stellar.sdk.Bytes, context: stellar.sdk.Bytes)
+
+  fn bls_g1(message: stellar.sdk.Bytes, tag: stellar.sdk.Bytes, number: stellar.sdk.Bytes48, times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.Bytes96>
+
+  fn bls_g2(message: stellar.sdk.Bytes, tag: stellar.sdk.Bytes, pair: stellar.sdk.Bytes96, times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.Bytes192>
+
+  fn bls_facts(p: stellar.sdk.Bytes96, q: stellar.sdk.Bytes192) -> stellar.sdk.Vec<bool>
+
+  fn bls_pairing(left: stellar.sdk.Vec<stellar.sdk.Bytes96>, right: stellar.sdk.Vec<stellar.sdk.Bytes192>) -> bool
+
+  fn bls_numbers(a: stellar.sdk.U256, b: stellar.sdk.U256, times: u64) -> stellar.sdk.Vec<stellar.sdk.U256>
+
+  fn bn_g1(a: stellar.sdk.Bytes64, b: stellar.sdk.Bytes64, times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.Bytes64>
+
+  fn bn_is_on_curve(p: stellar.sdk.Bytes64) -> bool
+
+  fn bn_pairing(left: stellar.sdk.Vec<stellar.sdk.Bytes64>, right: stellar.sdk.Vec<stellar.sdk.Bytes128>) -> bool
+
+  fn bn_numbers(a: stellar.sdk.U256, b: stellar.sdk.U256, times: u64) -> stellar.sdk.Vec<stellar.sdk.U256>
+
+  fn poseidon(input: stellar.sdk.Vec<stellar.sdk.U256>, field: stellar.sdk.Symbol, rounds: stellar.sdk.Vec<u32>, matrix: stellar.sdk.Vec<stellar.sdk.Vec<stellar.sdk.U256>>, constants: stellar.sdk.Vec<stellar.sdk.Vec<stellar.sdk.U256>>) -> stellar.sdk.Vec<stellar.sdk.U256>
+
+  fn poseidon2(input: stellar.sdk.Vec<stellar.sdk.U256>, field: stellar.sdk.Symbol, rounds: stellar.sdk.Vec<u32>, diagonal: stellar.sdk.Vec<stellar.sdk.U256>, constants: stellar.sdk.Vec<stellar.sdk.Vec<stellar.sdk.U256>>) -> stellar.sdk.Vec<stellar.sdk.U256>
+
+  fn upload(code: stellar.sdk.Bytes) -> stellar.sdk.Bytes32
+
+  /// Makes a contract, and says if it is where it was expected.
+  fn make(code: stellar.sdk.Bytes32, salt: stellar.sdk.Bytes32, args: stellar.sdk.Vec<stellar.sdk.Val>) -> (stellar.sdk.Address, bool)
+
+  fn make_asset(asset: stellar.sdk.Bytes) -> bool
+
+  /// What is behind an address.
+  fn executable(who: stellar.sdk.Address) -> Option<stellar.sdk.Executable>
+
+  /// Offers code to others, and gives what was offered before.
+  fn offer(name: stellar.sdk.String, code: stellar.sdk.Bytes32) -> Option<stellar.sdk.Bytes32>
+
+  /// Makes a contract that runs what this one offers.
+  fn make_following(name: stellar.sdk.String, salt: stellar.sdk.Bytes32, args: stellar.sdk.Vec<stellar.sdk.Val>) -> stellar.sdk.Address
+
+  fn follow(owner: stellar.sdk.Address, name: stellar.sdk.String)
+
+  fn upgrade(code: stellar.sdk.Bytes32)
+
+  /// Gives something a longer life, in each of the ways that there are.
+  fn extend(way: u32, to: u32, least: u32, most: u32)
+
+  /// Pays with a token through another contract, which needs a permission for it.
+  fn pay_through(other: stellar.sdk.Address, token: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128)
+
+  fn pay(token: stellar.sdk.Address, from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128)
+
+  /// Asks for permission for something else than the call itself.
+  fn agree_to(who: stellar.sdk.Address, words: stellar.sdk.Vec<stellar.sdk.Val>)
+
+  /// Takes twelve things of different types, and gives them back, the last one first.
+  fn many(
+    a: u32,
+    b: i32,
+    c: u64,
+    d: i64,
+    e: bool,
+    f: stellar.sdk.U128,
+    g: stellar.sdk.I128,
+    h: stellar.sdk.Symbol,
+    i: stellar.sdk.String,
+    j: stellar.sdk.Bytes,
+    k: Option<u32>,
+    l: stellar.sdk.Vec<u32>,
+  ) -> (stellar.sdk.Vec<u32>, Option<u32>, stellar.sdk.Bytes, stellar.sdk.String, stellar.sdk.Symbol, stellar.sdk.I128, stellar.sdk.U128, bool, i64, u64, i32, u32)
+
+  /// Says no with an error that is only a number, if there is one.
+  fn refuse(code: u32) -> u32 fails { stellar.sdk.Error }
+
+  /// The number with which another contract says no.
+  fn refused(other: stellar.sdk.Address, code: u32) -> u32
+
+  /// Asks another contract, whatever it is, and goes on: 0 and what it said, 1 and the
+  /// number with which it said no, or 2 if there is no answer.
+  fn go_on(other: stellar.sdk.Address, what: u32, code: u32) -> (u32, u32)
+
+  /// Agrees to whatever those agree to who sign for it.
+  fn check_auth(payload: stellar.sdk.Bytes32, signed: (), contexts: stellar.sdk.Vec<stellar.sdk.Context>) fails { Trouble }
+}
+
+/// What a token is not.
+@derive(stellar.sdk.Contract)
+service Misunderstood { fn name() -> u32 }
+
+const NOTE: stellar.sdk.Item<u32> = stellar.sdk.Item.persistent("Note")
+const BRIEF: stellar.sdk.Item<u32> = stellar.sdk.Item.temporary("Brief")
+const NOTES: stellar.sdk.Table<u32, u32> = stellar.sdk.Table.persistent("Notes")
+
+pub layer Tour.Live: Tour needs { stellar.sdk.OnChain } {
+  fn wide(operation: u32, a: stellar.sdk.U256, b: stellar.sdk.U256, by: u32) -> Option<stellar.sdk.U256> {
+    match operation {
+      0 => a.try_add(b),
+      1 => a.try_sub(b),
+      2 => a.try_mul(b),
+      3 => a.try_pow(by),
+      4 => .Some(a.pow(by)),
+      5 => .Some(a.shl(by)),
+      _ => .Some(a.shr(by)),
+    }
+  }
+
+  fn wide_signed(operation: u32, a: stellar.sdk.I256, b: stellar.sdk.I256, by: u32) -> Option<stellar.sdk.I256> {
+    match operation {
+      0 => a.try_add(b),
+      1 => a.try_sub(b),
+      2 => a.try_mul(b),
+      3 => a.try_pow(by),
+      4 => .Some(a.pow(by)),
+      5 => .Some(a.shl(by)),
+      6 => .Some(a.shr(by)),
+      7 => .Some(a.add(b)),
+      8 => .Some(a.sub(b)),
+      9 => .Some(a.mul(b)),
+      10 => .Some(a.div(b)),
+      _ => .Some(a.rem(b)),
+    }
+  }
+
+  fn forms(a: stellar.sdk.U256) -> (Option<stellar.sdk.U128>, stellar.sdk.Bytes32, stellar.sdk.U256) {
+    let bytes = a.to_bytes()
+    ((try a.to_u128()).ok(), bytes, stellar.sdk.U256.from_bytes(bytes))
+  }
+
+  fn forms_signed(a: stellar.sdk.I256) -> (Option<stellar.sdk.I128>, stellar.sdk.Bytes32, stellar.sdk.I256) {
+    let bytes = a.to_bytes()
+    ((try a.to_i128()).ok(), bytes, stellar.sdk.I256.from_bytes(bytes))
+  }
+
+  fn joined(high: stellar.sdk.U128, low: stellar.sdk.U128, small: u32) -> (stellar.sdk.U256, stellar.sdk.U256) {
+    (stellar.sdk.U256.new(high, low), stellar.sdk.u256(small))
+  }
+
+  fn joined_signed(high: stellar.sdk.I128, low: stellar.sdk.U128, small: i32) -> (stellar.sdk.I256, stellar.sdk.I256) {
+    (stellar.sdk.I256.new(high, low), stellar.sdk.i256(small))
+  }
+
+  fn bytes(data: stellar.sdk.Bytes, i: u32, byte: u32) -> stellar.sdk.Vec<stellar.sdk.Bytes> {
+    let at = i.to_u64()
+    let out = stellar.sdk.Vec.new<stellar.sdk.Bytes>()
+    out.push(stellar.sdk.Bytes.new(b"from the contract"))
+    let x = data
+    x.push(byte.to_u8())
+    out.push(x)
+    x.insert(at, byte.to_u8())
+    out.push(x)
+    x.set(at + 1, byte.to_u8())
+    out.push(x)
+    x.remove(at)
+    out.push(x)
+    if x.pop() is .Some(last) { x.insert(0, last) }
+    out.push(x)
+    x.append(data)
+    out.push(x)
+    out.push(x.slice(at, x.len() - 1))
+    out
+  }
+
+  fn look_at(data: stellar.sdk.Bytes, i: u32) -> (u32, bool, u32, u32) {
+    let four: [u8; 4] = [0; 4]
+    data.read(i.to_u64(), mut four)
+    (data.len().to_u32(), data.is_empty(), data.at(i.to_u64()).to_u32(), std.bytes.load_u32_be(four, 0))
+  }
+
+  fn edges(data: stellar.sdk.Bytes) -> (Option<u32>, Option<u32>) {
+    (number(data.first()), number(data.last()))
+  }
+
+  fn text(text: stellar.sdk.String, i: u32) -> (u32, stellar.sdk.Bytes, stellar.sdk.String, u32) {
+    let four: [u8; 4] = [0; 4]
+    text.read(i.to_u64(), mut four)
+    let bytes = text.to_bytes()
+    bytes.append(stellar.sdk.String.new(", and more").to_bytes())
+    (text.len().to_u32(), text.to_bytes(), bytes.to_string(), std.bytes.load_u32_be(four, 0))
+  }
+
+  fn letters(name: stellar.sdk.Symbol) -> (u32, stellar.sdk.Bytes) {
+    let room: [u8; 32] = [0; 32]
+    let len = name.len()
+    name.read(0, mut room[..len])
+    (len.to_u32(), stellar.sdk.Bytes.new(room[..len]))
+  }
+
+  fn list(items: stellar.sdk.Vec<u32>, item: u32, i: u32) -> stellar.sdk.Vec<stellar.sdk.Vec<u32>> {
+    let at = i.to_u64()
+    let out = stellar.sdk.Vec.new<stellar.sdk.Vec<u32>>()
+    let x = items
+    x.push(item)
+    out.push(x)
+    x.insert(at, item)
+    out.push(x)
+    x.set(at + 1, item)
+    out.push(x)
+    x.remove(at)
+    out.push(x)
+    if x.pop() is .Some(last) { x.push_front(last) }
+    out.push(x)
+    x.append(items)
+    out.push(x)
+    if x.pop_front() is .Some(first) { x.push(first) }
+    out.push(x)
+    out.push(x.slice(at, x.len() - 1))
+    out
+  }
+
+  fn ends(items: stellar.sdk.Vec<u32>) -> (Option<u32>, Option<u32>, u32, bool) {
+    (items.first(), items.last(), items.len().to_u32(), items.is_empty())
+  }
+
+  fn places(items: stellar.sdk.Vec<stellar.sdk.Symbol>, item: stellar.sdk.Symbol) -> (Option<u32>, Option<u32>, bool, u32) {
+    let (is_there, at) = match items.search(item) {
+      .Ok(at) => (true, at),
+      .Err(at) => (false, at),
+    }
+    (short(items.index_of(item)), short(items.last_index_of(item)), is_there, at.to_u32())
+  }
+
+  fn map(table: stellar.sdk.Map<stellar.sdk.Symbol, u32>, key: stellar.sdk.Symbol, value: u32) -> stellar.sdk.Vec<stellar.sdk.Map<stellar.sdk.Symbol, u32>> {
+    let out = stellar.sdk.Vec.new<stellar.sdk.Map<stellar.sdk.Symbol, u32>>()
+    out.push(stellar.sdk.Map.new<stellar.sdk.Symbol, u32>())
+    let x = table
+    x.set(key, value)
+    out.push(x)
+    x.set(stellar.sdk.Symbol.new("a_name_with_more_than_nine"), value)
+    out.push(x)
+    x.remove(key)
+    out.push(x)
+    out
+  }
+
+  fn look_up(table: stellar.sdk.Map<stellar.sdk.Symbol, u32>, key: stellar.sdk.Symbol) -> (Option<u32>, bool, u32, bool) {
+    (table.get(key), table.contains(key), table.len().to_u32(), table.is_empty())
+  }
+
+  fn both(table: stellar.sdk.Map<stellar.sdk.Symbol, u32>, i: u32) -> (stellar.sdk.Vec<stellar.sdk.Symbol>, stellar.sdk.Vec<u32>, stellar.sdk.Symbol, u32) {
+    (table.keys(), table.values(), table.key_at(i.to_u64()), table.value_at(i.to_u64()))
+  }
+
+  fn packed(x: stellar.sdk.Val) -> (stellar.sdk.Bytes, stellar.sdk.Val) {
+    let bytes = stellar.sdk.to_xdr(x)
+    (bytes, stellar.sdk.from_xdr<stellar.sdk.Val>(bytes))
+  }
+
+  fn address(text: stellar.sdk.String) -> (stellar.sdk.Address, stellar.sdk.String, stellar.sdk.MuxedAddress) {
+    let who = stellar.sdk.Address.parse(text)
+    (who, who.to_string(), who.to_muxed())
+  }
+
+  fn muxed(text: stellar.sdk.String) -> (stellar.sdk.MuxedAddress, stellar.sdk.String, stellar.sdk.Address, Option<u64>) {
+    let who = stellar.sdk.MuxedAddress.parse(text)
+    (who, who.to_string(), who.address(), who.id())
+  }
+
+  fn order(a: stellar.sdk.Val, b: stellar.sdk.Val) -> (bool, i32) {
+    let which: i32 = match stellar.sdk.compare(a, b) {
+      .Less => -1,
+      .Equal => 0,
+      .Greater => 1,
+    }
+    (stellar.sdk.same(a, b), which)
+  }
+
+  fn behind(who: stellar.sdk.Address) -> (u32, stellar.sdk.Bytes32, stellar.sdk.Address) {
+    let .Some(inside) = who.to_bytes() else { return (2, stellar.sdk.Ledger.network(), who) }
+    match inside {
+      .Account(key) => (0, key, inside.address()),
+      .Contract(number) => (1, number, inside.address()),
+    }
+  }
+
+  fn foreign(who: Foreign) -> (u32, u32, Foreign) { (who.bytes.at(0).to_u32(), who.bytes.at(19).to_u32(), who) }
+
+  fn written(data: stellar.sdk.Bytes, i: u32) -> stellar.sdk.Bytes {
+    let out = data
+    out.write(i.to_u64(), b"blood")
+    out
+  }
+
+  fn asset(token: stellar.sdk.Address, what: u32, who: stellar.sdk.Address, amount: stellar.sdk.I128) -> (stellar.sdk.Address, bool) {
+    provide { stellar.sdk.Asset.At(token) } {
+      match what {
+        0 => {},
+        1 => stellar.sdk.Asset.set_admin(who),
+        2 => stellar.sdk.Asset.mint(who, amount),
+        3 => stellar.sdk.Asset.clawback(who, amount),
+        4 => stellar.sdk.Asset.set_authorized(who, amount > stellar.sdk.i128(0)),
+        _ => stellar.sdk.Asset.trust(who),
+      }
+      (stellar.sdk.Asset.admin(), stellar.sdk.Asset.authorized(who))
+    }
+  }
+
+  fn chance(seed: stellar.sdk.Bytes32, low: u64, high: u64, items: stellar.sdk.Vec<u32>) -> (stellar.sdk.Bytes, u64, stellar.sdk.Vec<u32>) {
+    stellar.sdk.Random.seed(seed)
+    let bytes = stellar.sdk.Random.bytes(5)
+    let number = stellar.sdk.Random.between(low, high)
+    let mixed = items
+    mixed.shuffle()
+    (bytes, number, mixed)
+  }
+
+  fn moment() -> (u32, u32) {
+    let version = stellar.sdk.Ledger.version()
+    stellar.sdk.log("someone asks for the moment")
+    stellar.sdk.log_value("the version is", version)
+    (version, stellar.sdk.Ledger.last_live())
+  }
+
+  fn recover(hash: stellar.sdk.Bytes32, signature: stellar.sdk.Bytes64, recovery_id: u32) -> stellar.sdk.Bytes65 {
+    stellar.sdk.Crypto.recover_secp256k1(hash, signature, recovery_id)
+  }
+
+  fn passkey(key: stellar.sdk.Bytes65, hash: stellar.sdk.Bytes32, signature: stellar.sdk.Bytes64) {
+    stellar.sdk.Crypto.verify_secp256r1(key, hash, signature)
+  }
+
+  fn ml_dsa(strength: u32, key: stellar.sdk.Bytes, message: stellar.sdk.Bytes, signature: stellar.sdk.Bytes, context: stellar.sdk.Bytes) {
+    match strength {
+      44 => stellar.sdk.Crypto.verify_ml_dsa_44(key, message, signature, context),
+      65 => stellar.sdk.Crypto.verify_ml_dsa_65(key, message, signature, context),
+      _ => stellar.sdk.Crypto.verify_ml_dsa_87(key, message, signature, context),
+    }
+  }
+
+  fn bls_g1(message: stellar.sdk.Bytes, tag: stellar.sdk.Bytes, number: stellar.sdk.Bytes48, times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.Bytes96> {
+    let a = stellar.sdk.Crypto.bls12_381_hash_to_g1(message, tag)
+    let b = stellar.sdk.Crypto.bls12_381_map_fp_to_g1(number)
+    stellar.sdk.Vec.of([
+      a,
+      b,
+      stellar.sdk.Crypto.bls12_381_g1_add(a, b),
+      stellar.sdk.Crypto.bls12_381_g1_mul(a, times),
+      stellar.sdk.Crypto.bls12_381_g1_msm(stellar.sdk.Vec.of([a, a]), twice(times)),
+    ])
+  }
+
+  fn bls_g2(message: stellar.sdk.Bytes, tag: stellar.sdk.Bytes, pair: stellar.sdk.Bytes96, times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.Bytes192> {
+    let a = stellar.sdk.Crypto.bls12_381_hash_to_g2(message, tag)
+    let b = stellar.sdk.Crypto.bls12_381_map_fp2_to_g2(pair)
+    stellar.sdk.Vec.of([
+      a,
+      b,
+      stellar.sdk.Crypto.bls12_381_g2_add(a, b),
+      stellar.sdk.Crypto.bls12_381_g2_mul(a, times),
+      stellar.sdk.Crypto.bls12_381_g2_msm(stellar.sdk.Vec.of([a, a]), twice(times)),
+    ])
+  }
+
+  fn bls_facts(p: stellar.sdk.Bytes96, q: stellar.sdk.Bytes192) -> stellar.sdk.Vec<bool> {
+    let out = stellar.sdk.Vec.of([stellar.sdk.Crypto.bls12_381_g1_is_on_curve(p), stellar.sdk.Crypto.bls12_381_g2_is_on_curve(q)])
+    if out.contains(false) { return out }
+    out.push(stellar.sdk.Crypto.bls12_381_check_g1_is_in_subgroup(p))
+    out.push(stellar.sdk.Crypto.bls12_381_check_g2_is_in_subgroup(q))
+    out
+  }
+
+  fn bls_pairing(left: stellar.sdk.Vec<stellar.sdk.Bytes96>, right: stellar.sdk.Vec<stellar.sdk.Bytes192>) -> bool {
+    stellar.sdk.Crypto.bls12_381_multi_pairing_check(left, right)
+  }
+
+  fn bls_numbers(a: stellar.sdk.U256, b: stellar.sdk.U256, times: u64) -> stellar.sdk.Vec<stellar.sdk.U256> {
+    stellar.sdk.Vec.of([
+      stellar.sdk.Crypto.bls12_381_fr_add(a, b),
+      stellar.sdk.Crypto.bls12_381_fr_sub(a, b),
+      stellar.sdk.Crypto.bls12_381_fr_mul(a, b),
+      stellar.sdk.Crypto.bls12_381_fr_pow(a, times),
+      stellar.sdk.Crypto.bls12_381_fr_inv(a),
+    ])
+  }
+
+  fn bn_g1(a: stellar.sdk.Bytes64, b: stellar.sdk.Bytes64, times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.Bytes64> {
+    stellar.sdk.Vec.of([
+      stellar.sdk.Crypto.bn254_g1_add(a, b),
+      stellar.sdk.Crypto.bn254_g1_mul(a, times),
+      stellar.sdk.Crypto.bn254_g1_msm(stellar.sdk.Vec.of([a, b]), twice(times)),
+    ])
+  }
+
+  fn bn_is_on_curve(p: stellar.sdk.Bytes64) -> bool { stellar.sdk.Crypto.bn254_g1_is_on_curve(p) }
+
+  fn bn_pairing(left: stellar.sdk.Vec<stellar.sdk.Bytes64>, right: stellar.sdk.Vec<stellar.sdk.Bytes128>) -> bool {
+    stellar.sdk.Crypto.bn254_multi_pairing_check(left, right)
+  }
+
+  fn bn_numbers(a: stellar.sdk.U256, b: stellar.sdk.U256, times: u64) -> stellar.sdk.Vec<stellar.sdk.U256> {
+    stellar.sdk.Vec.of([
+      stellar.sdk.Crypto.bn254_fr_add(a, b),
+      stellar.sdk.Crypto.bn254_fr_sub(a, b),
+      stellar.sdk.Crypto.bn254_fr_mul(a, b),
+      stellar.sdk.Crypto.bn254_fr_pow(a, times),
+      stellar.sdk.Crypto.bn254_fr_inv(a),
+    ])
+  }
+
+  fn poseidon(input: stellar.sdk.Vec<stellar.sdk.U256>, field: stellar.sdk.Symbol, rounds: stellar.sdk.Vec<u32>, matrix: stellar.sdk.Vec<stellar.sdk.Vec<stellar.sdk.U256>>, constants: stellar.sdk.Vec<stellar.sdk.Vec<stellar.sdk.U256>>) -> stellar.sdk.Vec<stellar.sdk.U256> {
+    stellar.sdk.Crypto.poseidon_permutation(input, field, input.len().to_u32(), 5, rounds.at(0), rounds.at(1), matrix, constants)
+  }
+
+  fn poseidon2(input: stellar.sdk.Vec<stellar.sdk.U256>, field: stellar.sdk.Symbol, rounds: stellar.sdk.Vec<u32>, diagonal: stellar.sdk.Vec<stellar.sdk.U256>, constants: stellar.sdk.Vec<stellar.sdk.Vec<stellar.sdk.U256>>) -> stellar.sdk.Vec<stellar.sdk.U256> {
+    stellar.sdk.Crypto.poseidon2_permutation(input, field, input.len().to_u32(), 5, rounds.at(0), rounds.at(1), diagonal, constants)
+  }
+
+  fn upload(code: stellar.sdk.Bytes) -> stellar.sdk.Bytes32 { stellar.sdk.Deploy.upload(code) }
+
+  fn make(code: stellar.sdk.Bytes32, salt: stellar.sdk.Bytes32, args: stellar.sdk.Vec<stellar.sdk.Val>) -> (stellar.sdk.Address, bool) {
+    let me = stellar.sdk.Ledger.contract()
+    let expected = stellar.sdk.Deploy.address(me, salt)
+    let made = stellar.sdk.Deploy.create(me, code, salt, stellar.sdk.val(args))
+    (made, stellar.sdk.same(made, expected))
+  }
+
+  fn make_asset(asset: stellar.sdk.Bytes) -> bool {
+    let expected = stellar.sdk.Deploy.asset_address(asset)
+    stellar.sdk.same(stellar.sdk.Deploy.create_asset(asset), expected)
+  }
+
+  fn executable(who: stellar.sdk.Address) -> Option<stellar.sdk.Executable> { who.executable() }
+
+  fn offer(name: stellar.sdk.String, code: stellar.sdk.Bytes32) -> Option<stellar.sdk.Bytes32> {
+    let shared = stellar.sdk.SharedCode.new(name)
+    let before = shared.get()
+    shared.put(code)
+    shared.extend(1_000_000, 1_500_000)
+    before
+  }
+
+  fn make_following(name: stellar.sdk.String, salt: stellar.sdk.Bytes32, args: stellar.sdk.Vec<stellar.sdk.Val>) -> stellar.sdk.Address {
+    let me = stellar.sdk.Ledger.contract()
+    stellar.sdk.Deploy.create_following(me, me, stellar.sdk.SharedCode.new(name), salt, stellar.sdk.val(args))
+  }
+
+  fn follow(owner: stellar.sdk.Address, name: stellar.sdk.String) { stellar.sdk.Deploy.follow(owner, stellar.sdk.SharedCode.new(name)) }
+
+  fn upgrade(code: stellar.sdk.Bytes32) { stellar.sdk.Deploy.upgrade(code) }
+
+  fn extend(way: u32, to: u32, least: u32, most: u32) {
+    let me = stellar.sdk.Ledger.contract()
+    match way {
+      0 => {
+        NOTE.put(1)
+        NOTES.put(5, 1)
+        BRIEF.put(1)
+      },
+      1 => stellar.sdk.Storage.extend_contract(least, to),
+      2 => stellar.sdk.Deploy.extend(me, .All, least, to),
+      3 => stellar.sdk.Deploy.extend(me, .Contract, least, to),
+      4 => stellar.sdk.Deploy.extend(me, .Code, least, to),
+      5 => stellar.sdk.Deploy.extend_within(me, .All, to, least, most),
+      6 => stellar.sdk.Deploy.extend_within(me, .Contract, to, least, most),
+      7 => stellar.sdk.Deploy.extend_within(me, .Code, to, least, most),
+      8 => NOTE.extend(least, to),
+      9 => NOTES.extend(5, least, to),
+      10 => BRIEF.extend(least, to),
+      11 => NOTE.extend_within(to, least, most),
+      12 => NOTES.extend_within(5, to, least, most),
+      13 => BRIEF.extend_within(to, least, most),
+      _ => {},
+    }
+  }
+
+  fn pay_through(other: stellar.sdk.Address, token: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128) {
+    let me = stellar.sdk.Ledger.contract()
+    let transfer = stellar.sdk.SubContractInvocation {
+      context: stellar.sdk.ContractContext {
+        contract: token,
+        fn_name: stellar.sdk.symbol("transfer"),
+        args: stellar.sdk.Vec.of([stellar.sdk.val(me), stellar.sdk.val(to), stellar.sdk.val(amount)]),
+      },
+      sub_invocations: stellar.sdk.Vec.new<stellar.sdk.InvokerContractAuthEntry>(),
+    }
+    stellar.sdk.Auth.allow(stellar.sdk.Vec.of([stellar.sdk.InvokerContractAuthEntry.Contract(transfer)]))
+    provide { Tour.At(other) } { Tour.pay(token, me, to, amount) }
+  }
+
+  fn pay(token: stellar.sdk.Address, from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128) {
+    provide { stellar.sdk.Token.At(token) } { stellar.sdk.Token.transfer(from, to.to_muxed(), amount) }
+  }
+
+  fn agree_to(who: stellar.sdk.Address, words: stellar.sdk.Vec<stellar.sdk.Val>) { stellar.sdk.Auth.require_for(who, stellar.sdk.val(words)) }
+
+  fn many(
+    a: u32,
+    b: i32,
+    c: u64,
+    d: i64,
+    e: bool,
+    f: stellar.sdk.U128,
+    g: stellar.sdk.I128,
+    h: stellar.sdk.Symbol,
+    i: stellar.sdk.String,
+    j: stellar.sdk.Bytes,
+    k: Option<u32>,
+    l: stellar.sdk.Vec<u32>,
+  ) -> (stellar.sdk.Vec<u32>, Option<u32>, stellar.sdk.Bytes, stellar.sdk.String, stellar.sdk.Symbol, stellar.sdk.I128, stellar.sdk.U128, bool, i64, u64, i32, u32) { (l, k, j, i, h, g, f, e, d, c, b, a) }
+
+  fn refuse(code: u32) -> u32 fails { stellar.sdk.Error } {
+    if code != 0 { fail stellar.sdk.Error { code } }
+    7
+  }
+
+  fn refused(other: stellar.sdk.Address, code: u32) -> u32 { provide { Tour.At(other) } { Tour.refuse(code) catch { why => why.code } } }
+
+  fn go_on(other: stellar.sdk.Address, what: u32, code: u32) -> (u32, u32) {
+    let me = stellar.sdk.Ledger.contract()
+    let said: u32 = try {
+      match what % 5 {
+        0 => Tour.try_refuse(other, code)?,
+        1 => stellar.sdk.Token.try_decimals(other)?,
+        2 => if stellar.sdk.Token.try_balance(other, me)? > stellar.sdk.i128(0) { 1 } else { 0 },
+        3 => {
+          stellar.sdk.Token.try_transfer(other, me, other.to_muxed(), stellar.sdk.i128(code.to_i64()))?
+          0
+        },
+        _ => Misunderstood.try_name(other)?,
+      }
+    } catch {
+      why => return match why { .Refused(number) => (1, number), .Broken => (2, 0) },
+    }
+    (0, said)
+  }
+
+  fn check_auth(payload: stellar.sdk.Bytes32, signed: (), contexts: stellar.sdk.Vec<stellar.sdk.Context>) fails { Trouble } {
+    let others = stellar.sdk.Auth.delegates()
+    if others.is_empty() { fail .Alone }
+    for i in 0..others.len() { stellar.sdk.Auth.delegate(others.at(i)) }
+  }
+}
+
+fn short(at: Option<u64>) -> Option<u32> { if at is .Some(i) { .Some(i.to_u32()) } else { .None } }
+
+fn number(byte: Option<u8>) -> Option<u32> { if byte is .Some(b) { .Some(b.to_u32()) } else { .None } }
+
+fn twice(times: stellar.sdk.U256) -> stellar.sdk.Vec<stellar.sdk.U256> needs { stellar.sdk.Env } { stellar.sdk.Vec.of([times, stellar.sdk.u256(2)]) }
+
+@export("contract")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Tour.Live } { Tour.call(op, args) }
+}

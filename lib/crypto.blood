@@ -1,0 +1,244 @@
+// Written by tools/host.py from the interface file inside the official
+// soroban-env-common crate, version 30.0.0.
+namespace stellar.sdk
+
+/// Hashes, signatures, and the curves of proofs.
+///
+/// Numbers are written with the largest byte first. A point is its x and then its y,
+/// without compression, and for G2 both are pairs with the imaginary part first. A
+/// function that is given something that is no key, point or number of the right form stops
+/// the contract.
+pub service Crypto {
+  /// The sha256 hash.
+  fn sha256(data: Bytes) -> Bytes32
+
+  /// Stops the contract unless `signature` is right. Accounts of the ledger sign like this.
+  fn verify_ed25519(key: Bytes32, message: Bytes, signature: Bytes64)
+
+  /// The keccak256 hash, which Ethereum uses.
+  fn keccak256(data: Bytes) -> Bytes32
+
+  /// The key with which a hash was signed, as Ethereum does it. `recovery_id` is from 0 to 3. Hash
+  /// the message in the contract: whoever may choose the hash can make up a signature.
+  fn recover_secp256k1(hash: Bytes32, signature: Bytes64, recovery_id: u32) -> Bytes65
+
+  /// Stops the contract unless `signature` is right. Passkeys sign like this. Hash the message in
+  /// the contract: whoever may choose the hash can make up a signature. Since version 21.
+  fn verify_secp256r1(key: Bytes65, hash: Bytes32, signature: Bytes64)
+
+  /// Whether a point on the curve is in G1, the group that pairings work with. Only adding takes
+  /// points outside of it, and all other functions stop the contract. Since version 22.
+  fn bls12_381_check_g1_is_in_subgroup(point: Bytes96) -> bool
+
+  /// The sum of two points of G1. Since version 22.
+  fn bls12_381_g1_add(a: Bytes96, b: Bytes96) -> Bytes96
+
+  /// A point of G1, added to itself so many times. Since version 22.
+  fn bls12_381_g1_mul(point: Bytes96, times: U256) -> Bytes96
+
+  /// The sum of many points of G1, each as many times as the number at the same place says. Since
+  /// version 22.
+  fn bls12_381_g1_msm(points: Vec<Bytes96>, times: Vec<U256>) -> Bytes96
+
+  /// The point on the curve that stands for a number. It is almost never in G1, and then only
+  /// adding takes it. Since version 22.
+  fn bls12_381_map_fp_to_g1(number: Bytes48) -> Bytes96
+
+  /// Hashes a message to a point of G1, by RFC 9380. `tag` is a text of 1 to 255 bytes that only
+  /// this application uses, so that a hash is worth nothing in another one. Since version 22.
+  fn bls12_381_hash_to_g1(message: Bytes, tag: Bytes) -> Bytes96
+
+  /// Whether a point on the curve is in G2, the group that pairings work with. Only adding takes
+  /// points outside of it, and all other functions stop the contract. Since version 22.
+  fn bls12_381_check_g2_is_in_subgroup(point: Bytes192) -> bool
+
+  /// The sum of two points of G2. Since version 22.
+  fn bls12_381_g2_add(a: Bytes192, b: Bytes192) -> Bytes192
+
+  /// A point of G2, added to itself so many times. Since version 22.
+  fn bls12_381_g2_mul(point: Bytes192, times: U256) -> Bytes192
+
+  /// The sum of many points of G2, each as many times as the number at the same place says. Since
+  /// version 22.
+  fn bls12_381_g2_msm(points: Vec<Bytes192>, times: Vec<U256>) -> Bytes192
+
+  /// The point on the curve that stands for a pair of numbers. It is almost never in G2, and then
+  /// only adding takes it. Since version 22.
+  fn bls12_381_map_fp2_to_g2(pair: Bytes96) -> Bytes192
+
+  /// Hashes a message to a point of G2, by RFC 9380. `tag` is a text of 1 to 255 bytes that only
+  /// this application uses, so that a hash is worth nothing in another one. Since version 22.
+  fn bls12_381_hash_to_g2(message: Bytes, tag: Bytes) -> Bytes192
+
+  /// Whether the pairings of all points, each on the left with the one at the same place on the
+  /// right, multiply to 1. This is what checking a proof ends in. Since version 22.
+  fn bls12_381_multi_pairing_check(left: Vec<Bytes96>, right: Vec<Bytes192>) -> bool
+
+  /// The sum of two numbers, modulo the order of the group. Since version 22.
+  fn bls12_381_fr_add(a: U256, b: U256) -> U256
+
+  /// The difference of two numbers, modulo the order of the group. Since version 22.
+  fn bls12_381_fr_sub(a: U256, b: U256) -> U256
+
+  /// The product of two numbers, modulo the order of the group. Since version 22.
+  fn bls12_381_fr_mul(a: U256, b: U256) -> U256
+
+  /// A number multiplied with itself so many times, modulo the order of the group. Since version
+  /// 22.
+  fn bls12_381_fr_pow(a: U256, times: u64) -> U256
+
+  /// The number that gives 1 when it is multiplied with `a`, modulo the order of the group. Since
+  /// version 22.
+  fn bls12_381_fr_inv(a: U256) -> U256
+
+  /// The sum of two points of G1. Since version 25.
+  fn bn254_g1_add(a: Bytes64, b: Bytes64) -> Bytes64
+
+  /// A point of G1, added to itself so many times. Since version 25.
+  fn bn254_g1_mul(point: Bytes64, times: U256) -> Bytes64
+
+  /// Whether the pairings of all points, each on the left with the one at the same place on the
+  /// right, multiply to 1. This is what checking a proof ends in. Since version 25.
+  fn bn254_multi_pairing_check(left: Vec<Bytes64>, right: Vec<Bytes128>) -> bool
+
+  /// The Poseidon permutation, a hash that is cheap to prove. `field` is `BLS12_381` or `BN254`.
+  /// The parameters have to be those of the proof: how many numbers there are, the power, the
+  /// rounds, a matrix, and a list of numbers to add in each round. Since version 25.
+  fn poseidon_permutation(input: Vec<U256>, field: Symbol, width: u32, power: u32, full_rounds: u32, partial_rounds: u32, matrix: Vec<Vec<U256>>, constants: Vec<Vec<U256>>) -> Vec<U256>
+
+  /// The Poseidon2 permutation, a hash that is cheap to prove. `field` is `BLS12_381` or `BN254`.
+  /// The parameters have to be those of the proof: how many numbers there are, the power, the
+  /// rounds, the diagonal of the inner matrix less 1, and a list of numbers to add in each round.
+  /// Since version 25.
+  fn poseidon2_permutation(input: Vec<U256>, field: Symbol, width: u32, power: u32, full_rounds: u32, partial_rounds: u32, diagonal: Vec<U256>, constants: Vec<Vec<U256>>) -> Vec<U256>
+
+  /// The sum of many points of G1, each as many times as the number at the same place says. Since
+  /// version 26.
+  fn bn254_g1_msm(points: Vec<Bytes64>, times: Vec<U256>) -> Bytes64
+
+  /// The sum of two numbers, modulo the order of the group. Since version 26.
+  fn bn254_fr_add(a: U256, b: U256) -> U256
+
+  /// The difference of two numbers, modulo the order of the group. Since version 26.
+  fn bn254_fr_sub(a: U256, b: U256) -> U256
+
+  /// The product of two numbers, modulo the order of the group. Since version 26.
+  fn bn254_fr_mul(a: U256, b: U256) -> U256
+
+  /// A number multiplied with itself so many times, modulo the order of the group. Since version
+  /// 26.
+  fn bn254_fr_pow(a: U256, times: u64) -> U256
+
+  /// The number that gives 1 when it is multiplied with `a`, modulo the order of the group. Since
+  /// version 26.
+  fn bn254_fr_inv(a: U256) -> U256
+
+  /// Whether two numbers are a point on the curve at all. Since version 26.
+  fn bls12_381_g1_is_on_curve(point: Bytes96) -> bool
+
+  /// Whether two pairs of numbers are a point on the curve at all. Since version 26.
+  fn bls12_381_g2_is_on_curve(point: Bytes192) -> bool
+
+  /// Whether two numbers are a point on the curve at all. Since version 26.
+  fn bn254_g1_is_on_curve(point: Bytes64) -> bool
+
+  /// Stops the contract unless `signature` is right, by ML-DSA-44 of FIPS 204, which quantum
+  /// computers cannot break as far as is known. A key has 1312 bytes and a signature 2420.
+  /// `context`, up to 255 bytes, has to be the one that was signed with, and is empty most of the
+  /// time. Since version 30.
+  fn verify_ml_dsa_44(key: Bytes, message: Bytes, signature: Bytes, context: Bytes)
+
+  /// Stops the contract unless `signature` is right, by ML-DSA-65 of FIPS 204, which quantum
+  /// computers cannot break as far as is known. A key has 1952 bytes and a signature 3309.
+  /// `context`, up to 255 bytes, has to be the one that was signed with, and is empty most of the
+  /// time. Since version 30.
+  fn verify_ml_dsa_65(key: Bytes, message: Bytes, signature: Bytes, context: Bytes)
+
+  /// Stops the contract unless `signature` is right, by ML-DSA-87 of FIPS 204, which quantum
+  /// computers cannot break as far as is known. A key has 2592 bytes and a signature 4627.
+  /// `context`, up to 255 bytes, has to be the one that was signed with, and is empty most of the
+  /// time. Since version 30.
+  fn verify_ml_dsa_87(key: Bytes, message: Bytes, signature: Bytes, context: Bytes)
+}
+
+pub layer Crypto.Live: Crypto needs { Host, Env } {
+  fn sha256(data: Bytes) -> Bytes32 { Bytes32 { val: Val { bits: Host.compute_hash_sha256(data.val.bits) } } }
+
+  fn verify_ed25519(key: Bytes32, message: Bytes, signature: Bytes64) { let _ = Host.verify_sig_ed25519(key.val.bits, message.val.bits, signature.val.bits) }
+
+  fn keccak256(data: Bytes) -> Bytes32 { Bytes32 { val: Val { bits: Host.compute_hash_keccak256(data.val.bits) } } }
+
+  fn recover_secp256k1(hash: Bytes32, signature: Bytes64, recovery_id: u32) -> Bytes65 { Bytes65 { val: Val { bits: Host.recover_key_ecdsa_secp256k1(hash.val.bits, signature.val.bits, small_u32(recovery_id)) } } }
+
+  fn verify_secp256r1(key: Bytes65, hash: Bytes32, signature: Bytes64) { let _ = Host.verify_sig_ecdsa_secp256r1(key.val.bits, hash.val.bits, signature.val.bits) }
+
+  fn bls12_381_check_g1_is_in_subgroup(point: Bytes96) -> bool { Host.bls12_381_check_g1_is_in_subgroup(point.val.bits) == TRUE }
+
+  fn bls12_381_g1_add(a: Bytes96, b: Bytes96) -> Bytes96 { Bytes96 { val: Val { bits: Host.bls12_381_g1_add(a.val.bits, b.val.bits) } } }
+
+  fn bls12_381_g1_mul(point: Bytes96, times: U256) -> Bytes96 { Bytes96 { val: Val { bits: Host.bls12_381_g1_mul(point.val.bits, times.val.bits) } } }
+
+  fn bls12_381_g1_msm(points: Vec<Bytes96>, times: Vec<U256>) -> Bytes96 { Bytes96 { val: Val { bits: Host.bls12_381_g1_msm(points.val.bits, times.val.bits) } } }
+
+  fn bls12_381_map_fp_to_g1(number: Bytes48) -> Bytes96 { Bytes96 { val: Val { bits: Host.bls12_381_map_fp_to_g1(number.val.bits) } } }
+
+  fn bls12_381_hash_to_g1(message: Bytes, tag: Bytes) -> Bytes96 { Bytes96 { val: Val { bits: Host.bls12_381_hash_to_g1(message.val.bits, tag.val.bits) } } }
+
+  fn bls12_381_check_g2_is_in_subgroup(point: Bytes192) -> bool { Host.bls12_381_check_g2_is_in_subgroup(point.val.bits) == TRUE }
+
+  fn bls12_381_g2_add(a: Bytes192, b: Bytes192) -> Bytes192 { Bytes192 { val: Val { bits: Host.bls12_381_g2_add(a.val.bits, b.val.bits) } } }
+
+  fn bls12_381_g2_mul(point: Bytes192, times: U256) -> Bytes192 { Bytes192 { val: Val { bits: Host.bls12_381_g2_mul(point.val.bits, times.val.bits) } } }
+
+  fn bls12_381_g2_msm(points: Vec<Bytes192>, times: Vec<U256>) -> Bytes192 { Bytes192 { val: Val { bits: Host.bls12_381_g2_msm(points.val.bits, times.val.bits) } } }
+
+  fn bls12_381_map_fp2_to_g2(pair: Bytes96) -> Bytes192 { Bytes192 { val: Val { bits: Host.bls12_381_map_fp2_to_g2(pair.val.bits) } } }
+
+  fn bls12_381_hash_to_g2(message: Bytes, tag: Bytes) -> Bytes192 { Bytes192 { val: Val { bits: Host.bls12_381_hash_to_g2(message.val.bits, tag.val.bits) } } }
+
+  fn bls12_381_multi_pairing_check(left: Vec<Bytes96>, right: Vec<Bytes192>) -> bool { Host.bls12_381_multi_pairing_check(left.val.bits, right.val.bits) == TRUE }
+
+  fn bls12_381_fr_add(a: U256, b: U256) -> U256 { U256 { val: Val { bits: Host.bls12_381_fr_add(a.val.bits, b.val.bits) } } }
+
+  fn bls12_381_fr_sub(a: U256, b: U256) -> U256 { U256 { val: Val { bits: Host.bls12_381_fr_sub(a.val.bits, b.val.bits) } } }
+
+  fn bls12_381_fr_mul(a: U256, b: U256) -> U256 { U256 { val: Val { bits: Host.bls12_381_fr_mul(a.val.bits, b.val.bits) } } }
+
+  fn bls12_381_fr_pow(a: U256, times: u64) -> U256 { U256 { val: Val { bits: Host.bls12_381_fr_pow(a.val.bits, val(times).bits) } } }
+
+  fn bls12_381_fr_inv(a: U256) -> U256 { U256 { val: Val { bits: Host.bls12_381_fr_inv(a.val.bits) } } }
+
+  fn bn254_g1_add(a: Bytes64, b: Bytes64) -> Bytes64 { Bytes64 { val: Val { bits: Host.bn254_g1_add(a.val.bits, b.val.bits) } } }
+
+  fn bn254_g1_mul(point: Bytes64, times: U256) -> Bytes64 { Bytes64 { val: Val { bits: Host.bn254_g1_mul(point.val.bits, times.val.bits) } } }
+
+  fn bn254_multi_pairing_check(left: Vec<Bytes64>, right: Vec<Bytes128>) -> bool { Host.bn254_multi_pairing_check(left.val.bits, right.val.bits) == TRUE }
+
+  fn poseidon_permutation(input: Vec<U256>, field: Symbol, width: u32, power: u32, full_rounds: u32, partial_rounds: u32, matrix: Vec<Vec<U256>>, constants: Vec<Vec<U256>>) -> Vec<U256> { Vec { val: Val { bits: Host.poseidon_permutation(input.val.bits, field.val.bits, small_u32(width), small_u32(power), small_u32(full_rounds), small_u32(partial_rounds), matrix.val.bits, constants.val.bits) } } }
+
+  fn poseidon2_permutation(input: Vec<U256>, field: Symbol, width: u32, power: u32, full_rounds: u32, partial_rounds: u32, diagonal: Vec<U256>, constants: Vec<Vec<U256>>) -> Vec<U256> { Vec { val: Val { bits: Host.poseidon2_permutation(input.val.bits, field.val.bits, small_u32(width), small_u32(power), small_u32(full_rounds), small_u32(partial_rounds), diagonal.val.bits, constants.val.bits) } } }
+
+  fn bn254_g1_msm(points: Vec<Bytes64>, times: Vec<U256>) -> Bytes64 { Bytes64 { val: Val { bits: Host.bn254_g1_msm(points.val.bits, times.val.bits) } } }
+
+  fn bn254_fr_add(a: U256, b: U256) -> U256 { U256 { val: Val { bits: Host.bn254_fr_add(a.val.bits, b.val.bits) } } }
+
+  fn bn254_fr_sub(a: U256, b: U256) -> U256 { U256 { val: Val { bits: Host.bn254_fr_sub(a.val.bits, b.val.bits) } } }
+
+  fn bn254_fr_mul(a: U256, b: U256) -> U256 { U256 { val: Val { bits: Host.bn254_fr_mul(a.val.bits, b.val.bits) } } }
+
+  fn bn254_fr_pow(a: U256, times: u64) -> U256 { U256 { val: Val { bits: Host.bn254_fr_pow(a.val.bits, val(times).bits) } } }
+
+  fn bn254_fr_inv(a: U256) -> U256 { U256 { val: Val { bits: Host.bn254_fr_inv(a.val.bits) } } }
+
+  fn bls12_381_g1_is_on_curve(point: Bytes96) -> bool { Host.bls12_381_g1_is_on_curve(point.val.bits) == TRUE }
+
+  fn bls12_381_g2_is_on_curve(point: Bytes192) -> bool { Host.bls12_381_g2_is_on_curve(point.val.bits) == TRUE }
+
+  fn bn254_g1_is_on_curve(point: Bytes64) -> bool { Host.bn254_g1_is_on_curve(point.val.bits) == TRUE }
+
+  fn verify_ml_dsa_44(key: Bytes, message: Bytes, signature: Bytes, context: Bytes) { let _ = Host.verify_sig_ml_dsa_44(key.val.bits, message.val.bits, signature.val.bits, context.val.bits) }
+
+  fn verify_ml_dsa_65(key: Bytes, message: Bytes, signature: Bytes, context: Bytes) { let _ = Host.verify_sig_ml_dsa_65(key.val.bits, message.val.bits, signature.val.bits, context.val.bits) }
+
+  fn verify_ml_dsa_87(key: Bytes, message: Bytes, signature: Bytes, context: Bytes) { let _ = Host.verify_sig_ml_dsa_87(key.val.bits, message.val.bits, signature.val.bits, context.val.bits) }
+}

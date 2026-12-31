@@ -1,0 +1,16 @@
+namespace stellar.web
+
+test "only a server on this computer is reached in the open" {
+  for url in ["http://localhost:8000/rpc", "http://127.0.0.1:8000/rpc", "http://localhost"] { assert reach(url).allow_http && reach(url).allow_private_ips }
+  let others = [
+    "http://soroban-testnet.stellar.org",
+    "http://localhost.example.com:8000/rpc",
+    "http://localhost:8000@example.com/rpc",
+    "http://localhost@example.com/rpc",
+    "http://example.com/localhost",
+    "http://192.168.1.7:8000/rpc",
+    "localhost:8000",
+    "",
+  ]
+  for url in others { assert !reach(url).allow_http && !reach(url).allow_private_ips }
+}

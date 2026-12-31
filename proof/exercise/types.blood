@@ -1,0 +1,91 @@
+namespace exercise
+
+/// One field of every type.
+@derive(stellar.sdk.Value)
+pub struct Everything {
+  pub flag: bool
+  pub small: u32
+  pub small_signed: i32
+  pub wide: u64
+  pub wide_signed: i64
+  pub moment: stellar.sdk.Timepoint
+  pub span: stellar.sdk.Duration
+  pub large: stellar.sdk.U128
+  pub amount: stellar.sdk.I128
+  pub huge: stellar.sdk.U256
+  pub huge_signed: stellar.sdk.I256
+  pub data: stellar.sdk.Bytes
+  pub hash: stellar.sdk.Bytes32
+  pub text: stellar.sdk.String
+  pub name: stellar.sdk.Symbol
+  pub who: stellar.sdk.Address
+  pub target: stellar.sdk.MuxedAddress
+  pub maybe: Option<u32>
+  pub list: stellar.sdk.Vec<u32>
+  pub table: stellar.sdk.Map<stellar.sdk.Symbol, stellar.sdk.I128>
+  pub pair: (u32, stellar.sdk.Symbol)
+}
+
+/// Something with or without content.
+@derive(stellar.sdk.Value, Copy)
+pub enum Shape {
+  Nothing
+  /// All sides are as long.
+  Square(u32)
+  Rectangle(u32, u32)
+  Drawing_with_a_long_name(Point)
+}
+
+@derive(stellar.sdk.Value, Copy)
+pub struct Point {
+  pub x: i64
+  /// From below.
+  pub y: i64
+}
+
+/// A number each.
+@derive(stellar.sdk.Value, Copy)
+@stellar.sdk.Value(numbered: true)
+pub enum Color {
+  Red
+  Green
+  /// The one of the sky.
+  @stellar.sdk.Value(code: 7) Blue
+}
+
+@derive(stellar.sdk.Failure, Copy)
+pub enum Trouble {
+  /// Nothing can be divided by it.
+  ByZero
+  @stellar.sdk.Failure(code: 40) TooLarge
+  NotYours
+}
+
+/// Someone paid.
+@derive(stellar.sdk.Event, Copy)
+pub struct Paid {
+  @stellar.sdk.Event(topic: true) pub from: stellar.sdk.Address
+  @stellar.sdk.Event(topic: true) pub to: stellar.sdk.Address
+  pub amount: stellar.sdk.I128
+  pub what_for_exactly: stellar.sdk.String
+}
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(topics: "moved", data: "list")
+pub struct PieceMoved {
+  @stellar.sdk.Event(topic: true) pub piece: stellar.sdk.Symbol
+  pub from: u32
+  pub to: u32
+}
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(data: "value")
+pub struct AVeryLongNameOfAnEvent { pub count: u32 }
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(topics: "piece promoted_to_queen")
+pub struct Promoted { @stellar.sdk.Event(topic: true) pub piece: stellar.sdk.Symbol, pub at: u32 }
+
+@derive(stellar.sdk.Event, Copy)
+@stellar.sdk.Event(topics: "", data: "value")
+pub struct Nameless { pub count: u32 }

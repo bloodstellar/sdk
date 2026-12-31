@@ -1,0 +1,8 @@
+Package {
+  name: "bench.sdk"
+  entry: "bench.sdk.main"
+  deps: [
+    Dep { name: "stellar.host", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "host" }, allow_ffi: true },
+    Dep { name: "stellar.testing", caps: [.Env, .Fs, .Process], allow_ffi: true },
+  ]
+}

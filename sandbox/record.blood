@@ -1,0 +1,29 @@
+namespace stellar.sandbox
+
+/// Transactions in the form in which a network agrees on them: those that call contracts are
+/// apart from the others. Each pays what it has to, and not more because it offers more.
+fn as_set(version: u32, before: [u8; 32], envelopes: Vec<stellar.xdr.TransactionEnvelope>) -> stellar.xdr.GeneralizedTransactionSet {
+  let (calls, others) = (Vec.new<stellar.xdr.TransactionEnvelope>(), Vec.new<stellar.xdr.TransactionEnvelope>())
+  for envelope in envelopes {
+    let ops = stellar.tx.transaction(envelope).operations
+    let is_call = !ops.is_empty() && (ops[0].body is .InvokeHostFunction(_) || ops[0].body is .ExtendFootprintTtl(_) || ops[0].body is .RestoreFootprint(_))
+    if is_call { calls.push(envelope.clone()) } else { others.push(envelope.clone()) }
+  }
+  let base_fee: Option<i64> = .Some(INCLUSION_FEE)
+  let contracts: stellar.xdr.TransactionPhase = if version < 23 { .V0(component(calls)) } else {
+    // one after the other
+    .V1(stellar.xdr.ParallelTxsComponent { base_fee, execution_stages: if calls.is_empty() { [] } else { [[calls]] } })
+  }
+  .V1(stellar.xdr.TransactionSetV1 { previous_ledger_hash: before, phases: [.V0(component(others)), contracts] })
+}
+
+fn component(txs: Vec<stellar.xdr.TransactionEnvelope>) -> Vec<stellar.xdr.TxSetComponent> {
+  if txs.is_empty() { return [] }
+  [.TxsetCompTxsMaybeDiscountedFee(stellar.xdr.TxSetComponentTxsMaybeDiscountedFee { base_fee: .Some(INCLUSION_FEE), txs: txs.clone() })]
+}
+
+/// What happened in the last ledger, in the form that the network writes for those who follow
+/// it. That is only known if `ledger.watched` was set.
+pub fn Sandbox.record(s: Sandbox) -> stellar.xdr.LedgerCloseMeta fails { Problem } {
+  s.ledger.record(.General(s.set.clone()), s.order, s.results) catch { why => fail broken(why) }
+}

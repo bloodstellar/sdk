@@ -1,0 +1,176 @@
+namespace pool
+
+/// Why the pool refuses something.
+@derive(stellar.sdk.Failure, Copy)
+pub enum Error {
+  /// An amount of nothing, or less.
+  NotPositive
+  /// It would give less than what someone wants at least.
+  TooLittle
+  /// More shares than someone has.
+  NotEnough
+}
+
+/// One of the two tokens.
+@derive(stellar.sdk.Value, Copy, Eq)
+pub enum Side { First, Second }
+
+/// How much of both tokens there is, and how many shares of that.
+@derive(stellar.sdk.Value, Copy)
+pub struct State { first: stellar.sdk.I128, second: stellar.sdk.I128, shares: stellar.sdk.I128 }
+
+/// Holds two tokens and changes one for the other. The product of what it has of both never
+/// falls, and that makes the price. Whoever fills it gets shares, which grow with the part
+/// of each change that stays here.
+@derive(stellar.sdk.Contract)
+pub service Pool {
+  fn constructor(first: stellar.sdk.Address, second: stellar.sdk.Address)
+
+  fn tokens() -> (stellar.sdk.Address, stellar.sdk.Address)
+
+  fn state() -> State
+
+  /// How many shares `who` has.
+  fn shares(who: stellar.sdk.Address) -> stellar.sdk.I128
+
+  /// Takes both tokens from `who`, in the proportion in which they are here and never more
+  /// than what is named. Gives back how many shares they are worth.
+  fn deposit(who: stellar.sdk.Address, most_first: stellar.sdk.I128, most_second: stellar.sdk.I128, least_shares: stellar.sdk.I128) -> stellar.sdk.I128 fails { Error }
+
+  /// Gives `who` the part of both tokens that belongs to `shares`.
+  fn withdraw(who: stellar.sdk.Address, shares: stellar.sdk.I128, least_first: stellar.sdk.I128, least_second: stellar.sdk.I128) -> (stellar.sdk.I128, stellar.sdk.I128) fails { Error }
+
+  /// Takes `amount` of one token from `who`, and gives the other one for it. Three
+  /// thousandths of `amount` earn nothing, and stay for those who have shares.
+  fn swap(who: stellar.sdk.Address, sells: Side, amount: stellar.sdk.I128, least: stellar.sdk.I128) -> stellar.sdk.I128 fails { Error }
+}
+
+@derive(stellar.sdk.Event, Copy)
+pub struct Deposit {
+  @stellar.sdk.Event(topic: true) pub who: stellar.sdk.Address
+  pub first: stellar.sdk.I128
+  pub second: stellar.sdk.I128
+  pub shares: stellar.sdk.I128
+}
+
+@derive(stellar.sdk.Event, Copy)
+pub struct Withdraw {
+  @stellar.sdk.Event(topic: true) pub who: stellar.sdk.Address
+  pub first: stellar.sdk.I128
+  pub second: stellar.sdk.I128
+  pub shares: stellar.sdk.I128
+}
+
+@derive(stellar.sdk.Event, Copy)
+pub struct Swap {
+  @stellar.sdk.Event(topic: true) pub who: stellar.sdk.Address
+  @stellar.sdk.Event(topic: true) pub sells: Side
+  pub paid: stellar.sdk.I128
+  pub got: stellar.sdk.I128
+}
+
+const TOKENS: stellar.sdk.Item<(stellar.sdk.Address, stellar.sdk.Address)> = stellar.sdk.Item.instance("Tokens")
+const STATE: stellar.sdk.Item<State> = stellar.sdk.Item.instance("State")
+const SHARES: stellar.sdk.Table<stellar.sdk.Address, stellar.sdk.I128> = stellar.sdk.Table.persistent("Shares")
+
+// a ledger is made about every five seconds
+const DAY: u32 = 17_280
+
+const NONE: stellar.sdk.I128 = stellar.sdk.I128 { high: 0, low: 0 }
+
+pub layer Pool.Live: Pool needs { stellar.sdk.Env, stellar.sdk.Ledger, stellar.sdk.Storage, stellar.sdk.Auth, stellar.sdk.Events, stellar.sdk.Calls } {
+  fn constructor(first: stellar.sdk.Address, second: stellar.sdk.Address) {
+    TOKENS.put((first, second))
+    STATE.put(State { first: NONE, second: NONE, shares: NONE })
+  }
+
+  fn tokens() -> (stellar.sdk.Address, stellar.sdk.Address) { TOKENS.read() }
+
+  fn state() -> State { STATE.read() }
+
+  fn shares(who: stellar.sdk.Address) -> stellar.sdk.I128 { SHARES.get(who) ?? NONE }
+
+  fn deposit(who: stellar.sdk.Address, most_first: stellar.sdk.I128, most_second: stellar.sdk.I128, least_shares: stellar.sdk.I128) -> stellar.sdk.I128 fails { Error } {
+    who.require_auth()
+    if most_first <= NONE || most_second <= NONE { fail .NotPositive }
+    let s = STATE.read()
+    // the first to come sets the price, and what a share is
+    let (first, second, shares) = if s.shares == NONE { (most_first, most_second, most_first) } else {
+      let shares = least_of(most_first.mul_div_down(s.shares, s.first), most_second.mul_div_down(s.shares, s.second))
+      (shares.mul_div_up(s.first, s.shares), shares.mul_div_up(s.second, s.shares), shares)
+    }
+    if shares == NONE || shares < least_shares { fail .TooLittle }
+    keep(State { first: s.first.add(first), second: s.second.add(second), shares: s.shares.add(shares) })
+    set_shares(who, (SHARES.get(who) ?? NONE).add(shares))
+    let (one, other) = TOKENS.read()
+    pay(one, who, stellar.sdk.Ledger.contract(), first)
+    pay(other, who, stellar.sdk.Ledger.contract(), second)
+    Deposit { who, first, second, shares }.publish()
+    shares
+  }
+
+  fn withdraw(who: stellar.sdk.Address, shares: stellar.sdk.I128, least_first: stellar.sdk.I128, least_second: stellar.sdk.I128) -> (stellar.sdk.I128, stellar.sdk.I128) fails { Error } {
+    who.require_auth()
+    if shares <= NONE { fail .NotPositive }
+    let had = SHARES.get(who) ?? NONE
+    if had < shares { fail .NotEnough }
+    let s = STATE.read()
+    let first = shares.mul_div_down(s.first, s.shares)
+    let second = shares.mul_div_down(s.second, s.shares)
+    if first < least_first || second < least_second { fail .TooLittle }
+    keep(State { first: s.first.sub(first), second: s.second.sub(second), shares: s.shares.sub(shares) })
+    set_shares(who, had.sub(shares))
+    let (one, other) = TOKENS.read()
+    pay(one, stellar.sdk.Ledger.contract(), who, first)
+    pay(other, stellar.sdk.Ledger.contract(), who, second)
+    Withdraw { who, first, second, shares }.publish()
+    (first, second)
+  }
+
+  fn swap(who: stellar.sdk.Address, sells: Side, amount: stellar.sdk.I128, least: stellar.sdk.I128) -> stellar.sdk.I128 fails { Error } {
+    who.require_auth()
+    if amount <= NONE { fail .NotPositive }
+    let s = STATE.read()
+    let (here, there) = if sells == .First { (s.first, s.second) } else { (s.second, s.first) }
+    let counted = amount.mul_div_down(stellar.sdk.i128(997), stellar.sdk.i128(1000))
+    let got = there.mul_div_down(counted, here.add(counted))
+    if got == NONE || got < least { fail .TooLittle }
+    let (one, other) = TOKENS.read()
+    let (taken, given) = if sells == .First {
+      keep(State { first: here.add(amount), second: there.sub(got), ..s })
+      (one, other)
+    } else {
+      keep(State { first: there.sub(got), second: here.add(amount), ..s })
+      (other, one)
+    }
+    pay(taken, who, stellar.sdk.Ledger.contract(), amount)
+    pay(given, stellar.sdk.Ledger.contract(), who, got)
+    Swap { who, sells, paid: amount, got }.publish()
+    got
+  }
+}
+
+fn least_of(a: stellar.sdk.I128, b: stellar.sdk.I128) -> stellar.sdk.I128 { if a < b { a } else { b } }
+
+fn keep(s: State) needs { stellar.sdk.Env, stellar.sdk.Storage } {
+  STATE.put(s)
+  stellar.sdk.Storage.extend_contract(29 * DAY, 30 * DAY)
+}
+
+fn set_shares(who: stellar.sdk.Address, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Storage } {
+  SHARES.put(who, amount)
+  SHARES.extend(who, 29 * DAY, 30 * DAY)
+}
+
+fn pay(token: stellar.sdk.Address, from: stellar.sdk.Address, to: stellar.sdk.Address, amount: stellar.sdk.I128) needs { stellar.sdk.Env, stellar.sdk.Calls } {
+  provide { stellar.sdk.Token.At(token) } { stellar.sdk.Token.transfer(from, to.to_muxed(), amount) }
+}
+
+@export("contract")
+@target(os: "wasm")
+pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+@inline(never)
+fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+  provide { stellar.sdk.OnChain.Live, Pool.Live } { Pool.call(op, args) }
+}

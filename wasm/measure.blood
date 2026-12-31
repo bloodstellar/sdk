@@ -1,0 +1,48 @@
+namespace stellar.wasm
+
+/// What the network counts in a contract, when it is put on the ledger, to know how much work
+/// and how much memory it takes to run it.
+pub fn count(contract: [u8]) -> stellar.xdr.ContractCodeCostInputs fails { Refused } {
+  let m = read_module(contract)?
+  let imports = m.functions.count({ f => f.host is .Some(_) })
+  let bytes: u64 = 0
+  for part in m.data { bytes += part.bytes.len() }
+  // what the contract says about itself is taken for data too
+  for part in m.custom { bytes += part.name.len() + part.bytes.len() }
+  let code: u64 = 0
+  for f in m.functions { code += length_of(f) }
+  stellar.xdr.ContractCodeCostInputs {
+    ext: .V0,
+    n_instructions: code.to_u32(),
+    n_functions: (m.functions.len() - imports).to_u32(),
+    n_globals: m.globals.len().to_u32(),
+    n_table_entries: if m.table is .Some(table) { table.least.to_u32() } else { 0 },
+    n_types: m.types.len().to_u32(),
+    n_data_segments: (m.data.len() + m.custom.len()).to_u32(),
+    n_elem_segments: m.elements.len().to_u32(),
+    n_imports: imports.to_u32(),
+    n_exports: m.exports.len().to_u32(),
+    n_data_segment_bytes: bytes.to_u32(),
+  }
+}
+
+/// How many bytes of memory the network thinks a contract takes while it runs. It charges rent
+/// for these as well as for the file. The prices are those of version 30.
+pub fn memory(contract: [u8]) -> u64 fails { Refused } {
+  let n = count(contract)?
+  let parts = [
+    (n.n_instructions, INSTRUCTION_ROOM), (n.n_functions, FUNCTION_ROOM), (n.n_globals, 13_420), (n.n_table_entries, 6285),
+    (n.n_types, 64_670), (n.n_data_segments, 29_074), (n.n_elem_segments, 48_095), (n.n_imports, IMPORT_ROOM),
+    (n.n_exports, 36_394), (n.n_data_segment_bytes, 257),
+  ]
+  let sum: u64 = 17_564
+  for (count, room) in parts { sum += count.to_u64() * room >> 7 }
+  sum
+}
+
+// how many instructions the network counts in a function: each target of a table is one more
+fn length_of(f: Function) -> u64 {
+  let n = f.code.len()
+  for op in f.code { if op.code == BR_TABLE { n += f.tables[op.a].len() - 1 } }
+  n
+}

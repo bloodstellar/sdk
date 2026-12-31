@@ -1,0 +1,93 @@
+namespace token
+
+fn coin() -> stellar.testing.Stage needs { stellar.testing.Ground } fails { stellar.testing.Problem } {
+  let t = stellar.testing.start()?
+  t.deploy("coin", "token", r#"["@minter", 7, "A small coin", "COIN"]"#)?
+  let _ = t.call("coin", "mint", r#"["@anna", 1000]"#)?
+  t
+}
+
+test "coins go from hand to hand" {
+  provide { stellar.testing.Local } {
+    let t = coin()?
+    assert t.events == [r#""@coin" ["mint","@anna"] "1000""#]
+    let _ = t.call("coin", "transfer", r#"["@anna", "@ben", 300]"#)?
+    assert t.events == [r#""@coin" ["transfer","@anna","@ben"] {"amount":"300"}"#]
+    assert t.call("coin", "balance", r#"["@anna"]"#)? == r#""700""#
+    assert t.call("coin", "balance", r#"["@ben"]"#)? == r#""300""#
+    assert t.refusal("coin", "transfer", r#"["@anna", "@ben", 701]"#)? == "Error.NotEnough"
+    assert t.refusal("coin", "transfer", r#"["@anna", "@ben", -1]"#)? == "Error.Negative"
+  }
+}
+
+test "the minter can be someone else later" {
+  provide { stellar.testing.Local } {
+    let t = coin()?
+    let minter = r#"{"symbol":"Minter"}"#
+    assert t.kept("coin", .Instance, minter)? == .Some(r#""@minter""#)
+    let _ = t.call("coin", "set_minter", r#"["@ben"]"#)?
+    assert t.kept("coin", .Instance, minter)? == .Some(r#""@ben""#)
+    t.signers = .Some(["ben"])
+    let _ = t.call("coin", "mint", r#"["@carl", 5]"#)?
+    assert t.kept("coin", .Persistent, r#"{"vec":[{"symbol":"Balance"},{"address":"@carl"}]}"#)? == .Some(r#""5""#)
+  }
+}
+
+test "nobody takes what is not theirs" {
+  provide { stellar.testing.Local } {
+    let t = coin()?
+    t.signers = .Some(["ben"])
+    for (owner, function, args) in [
+      ("anna", "transfer", r#"["@anna", "@ben", 1]"#), ("anna", "burn", r#"["@anna", 1]"#),
+      ("minter", "mint", r#"["@ben", 1]"#), ("minter", "set_minter", r#"["@ben"]"#),
+    ] {
+      assert t.refusal("coin", function, args)? == "@$owner has to agree to this call, and does not sign it"
+    }
+    assert t.refusal("coin", "transfer_from", r#"["@ben", "@anna", "@ben", 1]"#)? == "Error.NotAllowed"
+  }
+}
+
+test "what is used stays for thirty days" {
+  provide { stellar.testing.Local } {
+    let t = coin()?
+    let balance = r#"{"vec":[{"symbol":"Balance"},{"address":"@anna"}]}"#
+    let left = t.life_of("coin", .Persistent, balance)? ?? 0
+    t.wait(left - 29 * DAY - 2)?
+    // there is enough left, so nobody pays for more
+    let _ = t.call("coin", "mint", r#"["@anna", 1]"#)?
+    assert t.life_of("coin", .Persistent, balance)? == .Some(29 * DAY + 1)
+    let _ = t.call("coin", "mint", r#"["@anna", 1]"#)?
+    assert t.life_of("coin", .Persistent, balance)? == .Some(30 * DAY)
+    // the first of the two calls did the same for the contract
+    assert t.life("coin")? == stellar.testing.Life { contract: 30 * DAY - 1, code: 30 * DAY - 1 }
+  }
+}
+
+test "coins that nobody touches for a year are still there" {
+  provide { stellar.testing.Local } {
+    let t = coin()?
+    t.wait(365 * DAY)?
+    assert t.life_of("coin", .Persistent, r#"{"vec":[{"symbol":"Balance"},{"address":"@anna"}]}"#)? is .None
+    assert t.call("coin", "transfer", r#"["@anna", "@ben", 300]"#)? == "null"
+    assert t.call("coin", "balance", r#"["@anna"]"#)? == r#""700""#
+  }
+}
+
+test "an allowance is used up, and ends" {
+  provide { stellar.testing.Local } {
+    let t = coin()?
+    let end = t.sequence() + 5
+    let _ = t.call("coin", "approve", "[\"@anna\", \"@ben\", 500, $end]")?
+    let kept = r#"{"vec":[{"symbol":"Allowance"},{"vec":[{"address":"@anna"},{"address":"@ben"}]}]}"#
+    assert t.kept("coin", .Temporary, kept)? == .Some("{\"amount\":\"500\",\"live_until_ledger\":$end}")
+    let _ = t.call("coin", "transfer_from", r#"["@ben", "@anna", "@carl", 200]"#)?
+    assert t.call("coin", "allowance", r#"["@anna", "@ben"]"#)? == r#""300""#
+    assert t.refusal("coin", "burn_from", r#"["@ben", "@anna", 301]"#)? == "Error.NotAllowed"
+    t.wait(5)?
+    assert t.call("coin", "allowance", r#"["@anna", "@ben"]"#)? == r#""0""#
+    // the ledger forgets it some time later
+    t.wait(DAY)?
+    assert t.kept("coin", .Temporary, kept)? is .None
+    assert t.refusal("coin", "approve", r#"["@anna", "@ben", 500, 1]"#)? == "Error.TooLate"
+  }
+}

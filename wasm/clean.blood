@@ -1,0 +1,664 @@
+namespace stellar.wasm
+
+/// Makes the code of a contract as short as it can be without a second compiler. The
+/// ledger gives every call a fresh instance and throws it away after that, also when the
+/// call fails, so what the runtime keeps for others is never read.
+fn clean(mut m: Module) {
+  let plain = [f.host is .None for f in m.functions]
+  // a function that never comes back and asks the host for nothing does the same as a trap
+  let ends: Vec<bool> = Vec.filled(m.functions.len(), false)
+  loop {
+    let has_changed = false
+    for i in 0..m.functions.len() {
+      if plain[i] && !ends[i] && never_returns(m, i, ends) {
+        ends[i] = true
+        has_changed = true
+      }
+    }
+    if !has_changed { break }
+  }
+  let opens = [is_guard_start(f) for f in m.functions]
+  let closes = [is_guard_end(f) for f in m.functions]
+  for i in 0..m.functions.len() {
+    if !plain[i] || opens[i] || closes[i] { continue }
+    let code: Vec<Op> = []
+    for op in m.functions[i].code {
+      if op.code != CALL {
+        code.push(op)
+      } else if ends[op.a] {
+        code.push(bare(UNREACHABLE))
+      } else if opens[op.a] {
+        code.push(i32_const(0))
+      } else if closes[op.a] {
+        code.push(bare(DROP))
+      } else {
+        code.push(op)
+      }
+    }
+    let params = m.types[m.functions[i].type].params.clone()
+    m.functions[i].code = code
+    free_params(mut m.functions[i], params)
+    tidy(mut m.functions[i], params.len())
+  }
+}
+
+// `true` when every way through ends in a trap, and nobody outside notices more than that
+fn never_returns(m: Module, i: u64, ends: Vec<bool>) -> bool {
+  let code = m.functions[i].code
+  let n = code.len()
+  if n < 2 { return false }
+  let last = code[n - 2]
+  if last.code != UNREACHABLE && !(last.code == CALL && ends[last.a]) { return false }
+  let depth: u64 = 0
+  for op in code[..n - 1] {
+    match op.code {
+      BLOCK | LOOP | IF => depth += 1,
+      END => depth -= 1,
+      BR | BR_IF => if op.a >= depth { return false },
+      BR_TABLE => for target in m.functions[i].tables[op.a] { if target >= depth { return false } },
+      RETURN | CALL_INDIRECT => return false,
+      CALL => if m.functions[op.a].host is .Some(_) || !asks_nothing(m, op.a) { return false },
+      _ => {},
+    }
+  }
+  true
+}
+
+// no call of the host in the function or in one that it calls
+fn asks_nothing(m: Module, i: u64) -> bool {
+  let seen: Vec<bool> = Vec.filled(m.functions.len(), false)
+  let next: Vec<u64> = [i]
+  while next.try_pop() is .Some(f) {
+    if seen[f] { continue }
+    seen[f] = true
+    if m.functions[f].host is .Some(_) { return false }
+    for op in m.functions[f].code {
+      if op.code == CALL_INDIRECT { return false }
+      if op.code == CALL { next.push(op.a) }
+    }
+  }
+  true
+}
+
+// The runtime marks in one word of memory that a call of the host is going on, to
+// notice when the host calls back into the same instance. The ledger never does that.
+fn is_guard_start(f: Function) -> bool {
+  let c = f.code
+  if c.len() != 11 { return false }
+  let at = c[2].b
+  let load = Op { code: I32_LOAD, a: 2, b: at }
+  let store = Op { code: I32_STORE, a: 2, b: at }
+  c == [
+    i32_const(0),
+    i32_const(0),
+    load,
+    with(LOCAL_TEE, 0),
+    i32_const(0xFFFFFFFE),
+    bare(I32_AND),
+    i32_const(4),
+    bare(I32_ADD),
+    store,
+    with(LOCAL_GET, 0),
+    bare(END),
+  ]
+}
+
+fn is_guard_end(f: Function) -> bool {
+  let c = f.code
+  if c.len() != 19 { return false }
+  let at = c[2].b
+  let load = Op { code: I32_LOAD, a: 2, b: at }
+  let store = Op { code: I32_STORE, a: 2, b: at }
+  c == [
+    with(BLOCK, NO_VALUE),
+    i32_const(0),
+    load,
+    with(LOCAL_GET, 0),
+    i32_const(0xFFFFFFFC),
+    bare(I32_AND),
+    i32_const(4),
+    bare(I32_ADD),
+    bare(I32_EQ),
+    with(BR_IF, 0),
+    i32_const(0),
+    i32_const(2),
+    store,
+    bare(UNREACHABLE),
+    bare(END),
+    i32_const(0),
+    with(LOCAL_GET, 0),
+    store,
+    bare(END),
+  ]
+}
+
+fn tidy(mut f: Function, param_count: u64) {
+  loop {
+    let before = f.code.len()
+    cut_unreached(mut f)
+    unwrap_blocks(mut f)
+    skip_jumps(mut f)
+    skip_zeros(mut f, param_count)
+    follow_copies(mut f, param_count)
+    forget_unread(mut f, param_count)
+    squeeze(mut f)
+    drop_frame(mut f)
+    if f.code.len() == before { break }
+  }
+  pack_locals(mut f, param_count)
+}
+
+/// A block whose end has not come yet.
+@derive(Copy)
+struct Open {
+  code: u64
+  // something gets to its end other than by walking through
+  is_reached: bool
+}
+
+// Nothing comes to what stands behind a jump, up to the end of a block that something
+// else gets to.
+fn cut_unreached(mut f: Function) {
+  let out: Vec<Op> = []
+  let is_dead = false
+  // blocks that began where nothing comes to
+  let depth: u64 = 0
+  let open: Vec<Open> = []
+  for op in f.code {
+    if is_dead {
+      match op.code {
+        BLOCK | LOOP | IF => {
+          depth += 1
+          continue
+        },
+        ELSE => if depth > 0 { continue },
+        END => if depth > 0 {
+          depth -= 1
+          continue
+        },
+        _ => continue,
+      }
+    }
+    out.push(op)
+    match op.code {
+      // a condition that does not hold goes to the end, or to the other half
+      BLOCK | LOOP | IF => open.push(Open { code: op.code, is_reached: op.code == IF }),
+      ELSE => is_dead = false,
+      END => if open.try_pop() is .Some(block) {
+        is_dead = is_dead && !(block.is_reached && block.code != LOOP)
+        // whoever checks the file wants to be told that nothing comes here
+        if is_dead { out.push(bare(UNREACHABLE)) }
+      },
+      BR | BR_IF => mark(mut open, op.a),
+      BR_TABLE => for target in f.tables[op.a] { mark(mut open, target) },
+      _ => {},
+    }
+    if ends_here(op.code) { is_dead = true }
+  }
+  f.code = out
+}
+
+fn ends_here(code: u64) -> bool { code == UNREACHABLE || code == BR || code == BR_TABLE || code == RETURN }
+
+fn mark(mut open: Vec<Open>, target: u64) {
+  if target >= open.len() { return }
+  let i = open.len() - 1 - target
+  open[i].is_reached = true
+}
+
+// a jump to where the next instruction leads anyway
+fn skip_jumps(mut f: Function) {
+  let out: Vec<Op> = []
+  let open: Vec<Op> = []
+  for i in 0..f.code.len() {
+    let op = f.code[i]
+    if (op.code == BR || op.code == BR_IF) && op.a < open.len() {
+      let is_next = open[open.len() - 1 - op.a].code != LOOP
+      for k in 0..=op.a { if f.code[i + 1 + k].code != END || open[open.len() - 1 - k].a != NO_VALUE { is_next = false } }
+      if is_next {
+        if op.code == BR_IF { out.push(bare(DROP)) }
+        continue
+      }
+    }
+    // the last instruction is the end of the function
+    if op.code == RETURN && i + 2 == f.code.len() { continue }
+    out.push(op)
+    match op.code {
+      BLOCK | LOOP | IF => open.push(op),
+      END => { let _ = open.try_pop() },
+      _ => {},
+    }
+  }
+  f.code = out
+}
+
+// room in memory that a function takes for itself, and then does not use
+fn drop_frame(mut f: Function) {
+  let c = f.code
+  if c.len() < 6 { return }
+  let has_frame = c[0].code == GLOBAL_GET && c[1].code == I32_CONST && c[2].code == I32_SUB && c[3].code == LOCAL_TEE && c[4] == with(GLOBAL_SET, c[0].a)
+  if !has_frame { return }
+  let frame = c[3].a
+  let end = [with(LOCAL_GET, frame), c[1], bare(I32_ADD), with(GLOBAL_SET, c[0].a)]
+  let out: Vec<Op> = []
+  let i: u64 = 5
+  while i < c.len() {
+    if i + 4 <= c.len() && c[i..i + 4] == end {
+      i += 4
+      continue
+    }
+    if is_local(c[i].code) && c[i].a == frame { return }
+    out.push(c[i])
+    i += 1
+  }
+  f.code = out
+}
+
+// a block that nothing jumps out of is only its content
+fn unwrap_blocks(mut f: Function) {
+  let is_used: Vec<bool> = Vec.filled(f.code.len(), false)
+  let open: Vec<u64> = []
+  for i in 0..f.code.len() {
+    let op = f.code[i]
+    match op.code {
+      BLOCK | LOOP => open.push(i),
+      IF => {
+        is_used[i] = true
+        open.push(i)
+      },
+      END => { let _ = open.try_pop() },
+      BR | BR_IF => if op.a < open.len() { is_used[open[open.len() - 1 - op.a]] = true },
+      BR_TABLE => for target in f.tables[op.a] { if target < open.len() { is_used[open[open.len() - 1 - target]] = true } },
+      _ => {},
+    }
+  }
+  let out: Vec<Op> = []
+  let kept: Vec<bool> = []
+  for i in 0..f.code.len() {
+    let op = f.code[i]
+    match op.code {
+      BLOCK | LOOP | IF => {
+        kept.push(is_used[i])
+        if is_used[i] { out.push(op) }
+      },
+      END => {
+        // the end of the function closes no block
+        if kept.try_pop() ?? true { out.push(op) }
+      },
+      BR | BR_IF => out.push(with(op.code, target_without(op.a, kept))),
+      BR_TABLE => {
+        for k in 0..f.tables[op.a].len() { f.tables[op.a][k] = target_without(f.tables[op.a][k], kept) }
+        out.push(op)
+      },
+      _ => out.push(op),
+    }
+  }
+  f.code = out
+}
+
+fn target_without(target: u64, kept: Vec<bool>) -> u64 {
+  let new: u64 = 0
+  for k in 0..target { if k >= kept.len() || kept[kept.len() - 1 - k] { new += 1 } }
+  new
+}
+
+// Variables are zero before anything else is written into them.
+fn skip_zeros(mut f: Function, param_count: u64) {
+  let is_written: Vec<bool> = Vec.filled(param_count + f.locals.len(), false)
+  let out: Vec<Op> = []
+  // in a loop something may have been written the last time
+  let open: Vec<bool> = []
+  let loops: u64 = 0
+  for op in f.code {
+    match op.code {
+      BLOCK | LOOP | IF => {
+        open.push(op.code == LOOP)
+        if op.code == LOOP { loops += 1 }
+      },
+      END => if open.try_pop() ?? false { loops -= 1 },
+      LOCAL_SET | LOCAL_TEE => {
+        let last = out.len()
+        let is_zero = last > 0 && (out[last - 1].code == I32_CONST || out[last - 1].code == I64_CONST) && out[last - 1].a == 0
+        if op.code == LOCAL_SET && op.a >= param_count && is_zero && loops == 0 && !is_written[op.a] {
+          let _ = out.try_pop()
+          continue
+        }
+        is_written[op.a] = true
+      },
+      _ => {},
+    }
+    out.push(op)
+  }
+  f.code = out
+}
+
+// A variable that is written once, with a number or with another variable that stays as it
+// is, can be left out where everyone who reads it comes by there.
+fn follow_copies(mut f: Function, param_count: u64) {
+  let count = param_count + f.locals.len()
+  let writes: Vec<u64> = Vec.filled(count, 0)
+  let place: Vec<u64> = Vec.filled(count, 0)
+  let reads: Vec<u64> = Vec.filled(count, 0)
+  for i in 0..f.code.len() {
+    let op = f.code[i]
+    if op.code == LOCAL_GET { reads[op.a] += 1 }
+    if op.code != LOCAL_SET && op.code != LOCAL_TEE { continue }
+    writes[op.a] += 1
+    place[op.a] = i
+  }
+  for x in param_count..count {
+    let i = place[x]
+    if writes[x] != 1 || reads[x] == 0 || i == 0 { continue }
+    let source = f.code[i - 1]
+    let is_known = if source.code == LOCAL_GET {
+      source.a != x && (writes[source.a] == 0 || (writes[source.a] == 1 && source.a >= param_count && place[source.a] < i))
+    } else {
+      (source.code == I32_CONST || source.code == I64_CONST) && reads[x] * size_of(source.a) * BYTE_ROOM <= 2 * INSTRUCTION_ROOM
+    }
+    if !is_known { continue }
+    // up to the end of the block that it is in
+    let last = i + 1
+    let depth: u64 = 0
+    let seen: u64 = 0
+    while last < f.code.len() {
+      let op = f.code[last]
+      if op == with(LOCAL_GET, x) { seen += 1 }
+      if op.code == BLOCK || op.code == LOOP || op.code == IF { depth += 1 }
+      if op.code == END || op.code == ELSE {
+        if depth == 0 { break }
+        if op.code == END { depth -= 1 }
+      }
+      last += 1
+    }
+    if seen != reads[x] { continue }
+    for k in i + 1..last { if f.code[k] == with(LOCAL_GET, x) { f.code[k] = source } }
+    if source.code == LOCAL_GET { reads[source.a] += seen }
+    reads[x] = 0
+  }
+}
+
+// how many bytes a number takes in the file
+fn size_of(x: u64) -> u64 {
+  let out: Vec<u8> = []
+  put_signed(mut out, x)
+  out.len()
+}
+
+/// A block that is being walked through from its end to its start.
+struct Walk {
+  start: u64
+  // which variables are read later: where a jump to the block goes, and behind the block
+  label: Vec<bool>
+  after: Vec<bool>
+  other: Option<Vec<bool>>
+}
+
+// values that nobody reads again are not kept
+fn forget_unread(mut f: Function, param_count: u64) {
+  let n = f.code.len()
+  let count = param_count + f.locals.len()
+  let start_of: Vec<u64> = Vec.filled(n, 0)
+  let end_of: Vec<u64> = Vec.filled(n, 0)
+  let open: Vec<u64> = []
+  for i in 0..n {
+    match f.code[i].code {
+      BLOCK | LOOP | IF => open.push(i),
+      END => if open.try_pop() is .Some(start) {
+        start_of[i] = start
+        end_of[start] = i
+      },
+      _ => {},
+    }
+  }
+  let nothing: Vec<bool> = Vec.filled(count, false)
+  // for each loop what its start needs, as far as is known
+  let heads: Vec<Vec<bool>> = []
+  let head_of: Vec<u64> = Vec.filled(n, 0)
+  for i in 0..n {
+    if f.code[i].code == LOOP {
+      head_of[i] = heads.len()
+      heads.push(nothing.clone())
+    }
+  }
+  let is_unread: Vec<bool> = Vec.filled(n, false)
+  let live = nothing.clone()
+  let walks: Vec<Walk> = []
+  // the last instruction is the end of the function
+  let i = n - 1
+  while i > 0 {
+    i -= 1
+    let op = f.code[i]
+    match op.code {
+      END => {
+        let start = start_of[i]
+        let label = if f.code[start].code == LOOP { heads[head_of[start]].clone() } else { live.clone() }
+        walks.push(Walk { start, label, after: live.clone(), other: .None })
+      },
+      ELSE => {
+        let last = walks.len() - 1
+        walks[last].other = .Some(live)
+        live = walks[last].after.clone()
+      },
+      BLOCK => { let _ = walks.try_pop() },
+      IF => if walks.try_pop() is .Some(walk) {
+        match walk.other {
+          .Some(other) => join(mut live, other),
+          .None => join(mut live, walk.after),
+        }
+      },
+      LOOP => if walks.try_pop() is .Some(walk) {
+        if join(mut heads[head_of[i]], live) {
+          // its jumps back need more than was known: once more from the end
+          live = walk.after.clone()
+          i = end_of[i] + 1
+        }
+      },
+      BR => live = label_of(walks, op.a, nothing),
+      BR_IF => { join(mut live, label_of(walks, op.a, nothing)) },
+      BR_TABLE => {
+        live = nothing.clone()
+        for target in f.tables[op.a] { join(mut live, label_of(walks, target, nothing)) }
+      },
+      RETURN | UNREACHABLE => live = nothing.clone(),
+      LOCAL_GET => live[op.a] = true,
+      LOCAL_SET | LOCAL_TEE => {
+        is_unread[i] = !live[op.a]
+        live[op.a] = false
+      },
+      _ => {},
+    }
+  }
+  let out: Vec<Op> = []
+  for i in 0..n {
+    let op = f.code[i]
+    if !is_unread[i] { out.push(op) } else if op.code == LOCAL_SET { out.push(bare(DROP)) }
+  }
+  f.code = out
+}
+
+fn label_of(walks: Vec<Walk>, target: u64, nothing: Vec<bool>) -> Vec<bool> {
+  if target < walks.len() { walks[walks.len() - 1 - target].label.clone() } else { nothing.clone() }
+}
+
+// adds `more` to `set`, and says whether that changed it
+fn join(mut set: Vec<bool>, more: Vec<bool>) -> bool {
+  let has_changed = false
+  for i in 0..set.len() {
+    if more[i] && !set[i] {
+      set[i] = true
+      has_changed = true
+    }
+  }
+  has_changed
+}
+
+// how many values an instruction takes to make one, if it does nothing else
+fn inputs(code: u64) -> Option<u64> {
+  if code == I32_CONST || code == I64_CONST || code == LOCAL_GET || code == GLOBAL_GET { return .Some(0) }
+  if code == SELECT { return .Some(3) }
+  if code < I32_EQZ || code > LAST_SIMPLE || can_trap(code) { return .None }
+  let is_single = code == I32_EQZ || code == I64_EQZ || (code >= 0x67 && code <= 0x69) || (code >= 0x79 && code <= 0x7B) || code >= 0xA7
+  .Some(if is_single { 1 } else { 2 })
+}
+
+// divisions
+fn can_trap(code: u64) -> bool { (code >= 0x6D && code <= 0x70) || (code >= 0x7F && code <= 0x82) }
+
+fn squeeze(mut f: Function) {
+  let out: Vec<Op> = []
+  for op in f.code {
+    let last = out.len()
+    if op.code == BR_TABLE && last > 0 && out[last - 1].code == I32_CONST {
+      let targets = f.tables[op.a]
+      out[last - 1] = with(BR, targets[std.num.min(low(out[last - 1].a), targets.len() - 1)])
+    } else {
+      append(mut out, op)
+    }
+  }
+  f.code = out
+}
+
+fn append(mut out: Vec<Op>, op: Op) {
+  if op.code == NOP { return }
+  let n = out.len()
+  if n == 0 {
+    out.push(op)
+    return
+  }
+  let last = out[n - 1]
+  if op.code == DROP {
+    if last.code == LOCAL_TEE {
+      out[n - 1] = with(LOCAL_SET, last.a)
+      return
+    }
+    if inputs(last.code) is .Some(count) {
+      let _ = out.try_pop()
+      for _ in 0..count { append(mut out, op) }
+      return
+    }
+  }
+  if last.code == I32_CONST || last.code == I64_CONST {
+    if op.code == BR_IF {
+      if last.a == 0 { let _ = out.try_pop() } else { out[n - 1] = with(BR, op.a) }
+      return
+    }
+    if with_one(op.code, last.a) is .Some(result) {
+      out[n - 1] = result
+      return
+    }
+    if last.a == 0 && (op.code == I32_EQ || op.code == I64_EQ) {
+      let _ = out.try_pop()
+      append(mut out, bare(if op.code == I32_EQ { I32_EQZ } else { I64_EQZ }))
+      return
+    }
+    // a comparison is zero or one already
+    if op.code == I32_AND && last.a & 1 == 1 && n > 1 && is_comparison(out[n - 2].code) {
+      let _ = out.try_pop()
+      return
+    }
+    if n > 1 && out[n - 2].code == last.code && with_two(op.code, out[n - 2].a, last.a) is .Some(result) {
+      let _ = out.try_pop()
+      out[n - 2] = result
+      return
+    }
+  }
+  if op.code == I32_EQZ && opposite(last.code) is .Some(code) {
+    out[n - 1] = bare(code)
+    return
+  }
+  if op.code == BR_IF && last.code == I32_EQZ && n > 1 && out[n - 2].code == I32_EQZ {
+    out[n - 2] = op
+    let _ = out.try_pop()
+    return
+  }
+  if op.code == LOCAL_GET && last.code == LOCAL_SET && last.a == op.a {
+    out[n - 1] = with(LOCAL_TEE, op.a)
+    return
+  }
+  if op.code == UNREACHABLE {
+    // what only changes the instance is lost with it
+    while out.len() > 0 && is_lost(out[out.len() - 1].code) { let _ = out.try_pop() }
+  }
+  out.push(op)
+}
+
+fn is_comparison(code: u64) -> bool { code >= I32_EQZ && code <= I64_GE_U }
+
+// the comparison that says yes where this one says no
+fn opposite(code: u64) -> Option<u64> {
+  let first = if code < I64_EQZ { I32_EQ } else { I64_EQ }
+  if code < first || code > first + 9 { return .None }
+  // equal and not equal, less and not less, greater and not greater
+  .Some(first + [1u64, 0, 8, 9, 6, 7, 4, 5, 2, 3][code - first])
+}
+
+fn low(x: u64) -> u64 { x & 0xFFFFFFFF }
+
+fn yes(x: bool) -> Option<Op> { .Some(i32_const(if x { 1 } else { 0 })) }
+
+// what an instruction makes of a number that is known
+fn with_one(code: u64, x: u64) -> Option<Op> {
+  match code {
+    I32_EQZ => yes(low(x) == 0),
+    I64_EQZ => yes(x == 0),
+    I32_WRAP_I64 => .Some(i32_const(low(x))),
+    I64_EXTEND_I32_U => .Some(i64_const(low(x))),
+    _ => .None,
+  }
+}
+
+fn with_two(code: u64, x: u64, y: u64) -> Option<Op> {
+  match code {
+    I32_EQ => yes(low(x) == low(y)),
+    0x47 => yes(low(x) != low(y)),
+    0x48 => yes(x.cast_signed() < y.cast_signed()),
+    0x49 => yes(low(x) < low(y)),
+    0x4A => yes(x.cast_signed() > y.cast_signed()),
+    0x4B => yes(low(x) > low(y)),
+    0x4C => yes(x.cast_signed() <= y.cast_signed()),
+    0x4D => yes(low(x) <= low(y)),
+    0x4E => yes(x.cast_signed() >= y.cast_signed()),
+    0x4F => yes(low(x) >= low(y)),
+    0x51 => yes(x == y),
+    0x52 => yes(x != y),
+    I32_ADD => .Some(i32_const(x.wrapping_add(y))),
+    I32_SUB => .Some(i32_const(x.wrapping_sub(y))),
+    I32_AND => .Some(i32_const(x & y)),
+    0x72 => .Some(i32_const(x | y)),
+    I32_SHL => .Some(i32_const(low(x) << (y & 31))),
+    I32_SHR_U => .Some(i32_const(low(x) >> (y & 31))),
+    0x7C => .Some(i64_const(x.wrapping_add(y))),
+    0x7D => .Some(i64_const(x.wrapping_sub(y))),
+    0x83 => .Some(i64_const(x & y)),
+    I64_OR => .Some(i64_const(x | y)),
+    I64_SHL => .Some(i64_const(x << (y & 63))),
+    0x88 => .Some(i64_const(x >> (y & 63))),
+    _ => .None,
+  }
+}
+
+fn is_lost(code: u64) -> bool {
+  inputs(code) is .Some(_) || can_trap(code) || is_access(code) || code == LOCAL_SET || code == LOCAL_TEE || code == GLOBAL_SET || code == DROP
+}
+
+// only the variables that are left, those of one type together
+fn pack_locals(mut f: Function, param_count: u64) {
+  let is_used: Vec<bool> = Vec.filled(f.locals.len(), false)
+  for op in f.code { if is_local(op.code) && op.a >= param_count { is_used[op.a - param_count] = true } }
+  let places: Vec<u64> = Vec.filled(f.locals.len(), 0)
+  let locals: Vec<u8> = []
+  for kind in [I32, I64] {
+    for i in 0..f.locals.len() {
+      if !is_used[i] || f.locals[i] != kind { continue }
+      places[i] = param_count + locals.len()
+      locals.push(kind)
+    }
+  }
+  for i in 0..f.code.len() {
+    let op = f.code[i]
+    if is_local(op.code) && op.a >= param_count { f.code[i].a = places[op.a - param_count] }
+  }
+  f.locals = locals
+}
+
+fn is_local(code: u64) -> bool { code == LOCAL_GET || code == LOCAL_SET || code == LOCAL_TEE }
