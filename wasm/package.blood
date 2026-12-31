@@ -1,5 +1,6 @@
 Package {
   name: "stellar.wasm"
+  version: "0.1.0"
   caps: []
   deps: [
     Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "xdr" } }

@@ -1,5 +1,6 @@
 Package {
   name: "exercise"
+  version: "0.1.0"
   ffi: Ffi { symbols: ["contract"] }
   deps: [Dep { name: "stellar.sdk", allow_ffi: true }]
 }

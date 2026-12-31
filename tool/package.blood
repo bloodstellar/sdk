@@ -1,5 +1,6 @@
 Package {
   name: "contract"
+  version: "0.1.0"
   entry: "contract.main"
   deps: [
     Dep { name: "stellar.build", caps: [.Env, .Fs, .Process] },
