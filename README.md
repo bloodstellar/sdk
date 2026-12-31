@@ -48,7 +48,7 @@ blood build contract.main -o out/contract
 out/contract build counter
 ```
 
-[Your first contract](https://github.com/bloodstellar/docs/blob/main/sdk/first-contract.md) starts a project of your own and takes it to testnet.
+`out/contract new hello` starts a project of your own in the folder `hello`, with a contract and a test. [Your first contract](https://github.com/bloodstellar/docs/blob/main/sdk/first-contract.md) takes it to testnet.
 
 ## What is in it
 
