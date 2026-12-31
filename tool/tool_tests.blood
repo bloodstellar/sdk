@@ -1,0 +1,29 @@
+namespace contract
+
+test "a new project has all that a contract needs" {
+  provide { std.sys.MemFs, std.sys.Stdio.Null } {
+    start("red_token")?
+    assert std.sys.Fs.read_text("red_token/main.blood")?.starts_with("namespace red_token\n")
+    assert std.sys.Fs.read_text("red_token/red_token_tests.blood")?.contains("t.deploy(\"counter\", \"red_token\", \"[]\")?")
+    assert std.sys.Fs.read_text("red_token/red_token_tests.blood")?.contains("== \"$$n\"")
+    assert std.sys.Fs.read_text("red_token/package.blood")?.contains("tag: \"v${stellar.build.VERSION}\", path: \"lib\"")
+    assert std.sys.Fs.read_text("red_token/.gitignore")? == ".blood/\nout/\n"
+  }
+}
+
+test "a project is never written over another one" {
+  provide { std.sys.MemFs, std.sys.Stdio.Null } {
+    std.sys.Fs.make_dir_all("mine")?
+    let told = try { start("mine")?; "" } catch { why => why.text }
+    assert told == "there is a `mine` here already"
+    assert std.sys.Fs.list("mine")?.is_empty()
+  }
+}
+
+test "a name has to be one in Blood too" {
+  for name in ["", "red-token", "RedToken", "9lives", "a.b", "../up", "_x", "match", "std", "stellar"] {
+    let told = try { check_name(name)?; "" } catch { why => why.text }
+    assert told.starts_with("`$name` cannot be a name")
+  }
+  check_name("red_token2")?
+}

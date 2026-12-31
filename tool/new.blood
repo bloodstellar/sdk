@@ -1,0 +1,142 @@
+namespace contract
+
+// the release of Blood that new projects ask for, the same as for this repository
+const COMPILER: str = "0.0.28"
+
+const KEYWORDS: [str; 22] = [
+  "break", "const", "continue", "else", "enum", "false", "fn", "for", "if", "let", "loop",
+  "match", "move", "mut", "namespace", "priv", "return", "self", "struct", "test", "true", "while",
+]
+
+const IGNORED: str = """
+  .blood/
+  out/
+
+  """
+
+const NEXT: str = """
+  cd NAME
+  blood pkg lock
+  blood test
+  contract build NAME
+  """
+
+// Starts a project with a contract that counts, in a folder of its own.
+fn start(name: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+  check_name(name)?
+  std.sys.Fs.create_dir_mode(name, 0o755) catch {
+    std.sys.IoError { kind: .Exists, .. } => fail problem("there is a `$name` here already"),
+    why => fail problem("cannot make $name: $why"),
+  }
+  for (file, text) in [
+    ("package.blood", package_of(name)),
+    ("main.blood", contract_of(name)),
+    ("${name}_tests.blood", tests_of(name)),
+    (".gitignore", IGNORED.clone()),
+  ] { write(std.path.join(name, file), std.bytes.of_str(text))? }
+  note("$name has a contract that counts, and a test for it. Next:")
+  say(NEXT.replace("NAME", name))
+}
+
+// The name is the one of the folder, the package and the namespace, and part of a file name.
+fn check_name(name: str) fails { Problem } {
+  let bytes = std.bytes.of_str(name)
+  let fits = !bytes.is_empty() && bytes[0] >= 'a' && bytes[0] <= 'z' && bytes.all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' })
+  if !fits { fail problem("`$name` cannot be a name: it takes small letters, digits and _, and starts with a letter, such as red_token") }
+  if name == "std" || name == "stellar" || KEYWORDS.any({ word => word == name }) { fail problem("`$name` cannot be a name, because it means something in Blood already") }
+}
+
+fn package_of(name: str) -> str {
+  """
+    Package {
+      name: "$name"
+      version: "0.1.0"
+      toolchain: "$COMPILER"
+      ffi: Ffi { symbols: ["contract"] }
+      deps: [
+        Dep {
+          name: "stellar.sdk"
+          source: .Git { url: "https://github.com/bloodstellar/sdk.git", tag: "v${stellar.build.VERSION}", path: "lib" }
+          allow_ffi: true
+        }
+      ]
+      test_deps: [
+        Dep {
+          name: "stellar.testing"
+          source: .Git { url: "https://github.com/bloodstellar/sdk.git", tag: "v${stellar.build.VERSION}", path: "testing" }
+          caps: [.Env, .Fs, .Process]
+          allow_ffi: true
+        }
+      ]
+      test_caps: [.Env, .Fs, .Process]
+      grants: [
+        Grant {
+          via: ["stellar.testing", "stellar.build"]
+          source: .Git { url: "https://github.com/bloodstellar/sdk.git", path: "build" }
+          caps: [.Env, .Fs, .Process]
+        }
+        Grant {
+          via: ["stellar.testing", "stellar.host"]
+          source: .Git { url: "https://github.com/bloodstellar/core.git", path: "host" }
+          allow_ffi: true
+        }
+      ]
+    }
+
+    """
+}
+
+fn contract_of(name: str) -> str {
+  """
+    namespace $name
+
+    /// Counts how often it was called.
+    @derive(stellar.sdk.Contract)
+    pub service Counter {
+      /// Adds one, and says how many there are by now.
+      fn increment() -> u32
+
+      /// How many there are.
+      fn count() -> u32
+    }
+
+    const COUNT: stellar.sdk.Item<u32> = stellar.sdk.Item.instance("COUNT")
+
+    pub layer Counter.Live: Counter needs { stellar.sdk.Env, stellar.sdk.Storage } {
+      fn increment() -> u32 {
+        let count = (COUNT.get() ?? 0) + 1
+        COUNT.put(count)
+        count
+      }
+
+      fn count() -> u32 { COUNT.get() ?? 0 }
+    }
+
+    @export("contract")
+    @target(os: "wasm")
+    pub fn contract(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } { run(op, args) }
+
+    @inline(never)
+    fn run(op: u32, args: stellar.sdk.Args) -> u64 needs { stellar.sdk.Host } {
+      provide { stellar.sdk.OnChain.Live, Counter.Live } { Counter.call(op, args) }
+    }
+
+    """
+}
+
+fn tests_of(name: str) -> str {
+  """
+    namespace $name
+
+    test "the counter counts its calls" {
+      provide { stellar.testing.Local } {
+        let t = stellar.testing.start()?
+        t.deploy("counter", "$name", "[]")?
+        assert t.call("counter", "count", "[]")? == "0"
+        for n in 1..4 { assert t.call("counter", "increment", "[]")? == "$$n" }
+        assert t.call("counter", "count", "[]")? == "3"
+      }
+    }
+
+    """
+}

@@ -1,7 +1,8 @@
 namespace contract
 
 const USAGE: str = """
-  usage: contract build PACKAGE [FILE]                make the file of a contract, by default out/contracts/PACKAGE.wasm
+  usage: contract new NAME                            start a project of your own in the folder NAME
+         contract build PACKAGE [FILE]                make the file of a contract, by default out/contracts/PACKAGE.wasm
                         [--note NAME=TEXT]...         with notes in it for everyone, such as source_repo=github:me/token
          contract sizes PACKAGE                       show which functions take the most room in it
          contract finish RAW FILE                     make it from what the compiler wrote
@@ -47,6 +48,7 @@ fn run(all: Vec<str>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.F
   if args.is_empty() || (!notes.is_empty() && args[0] != "build") { fail problem(USAGE) }
   let n = args.len()
   match args[0] {
+    "new" if n == 2 => start(args[1])?,
     "build" if n == 2 || n == 3 => {
       let raw = stellar.build.compile(args[1], FOLDER) catch { why => fail problem(why.text) }
       let done = (stellar.build.finish(raw, notes) catch { why => fail problem(why.text) }).contract
