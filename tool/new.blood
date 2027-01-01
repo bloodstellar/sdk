@@ -1,7 +1,7 @@
 namespace contract
 
 // the release of Blood that new projects ask for, the same as for this repository
-const COMPILER: str = "0.0.28"
+const COMPILER: str = "0.0.30"
 
 const KEYWORDS: [str; 22] = [
   "break", "const", "continue", "else", "enum", "false", "fn", "for", "if", "let", "loop",

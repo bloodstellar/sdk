@@ -5,7 +5,7 @@ namespace stellar.build
 pub struct Problem { pub text: str }
 
 /// The version of this library, which every contract carries in its file.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 // enough for what a contract keeps while it runs, and small enough for one page of memory
 const STACK: str = "32768"
@@ -63,9 +63,11 @@ fn compile_to(package: str, raw_path: str, link_path: str) -> Vec<u8> needs { st
   write_linker(link_path, linker) catch { why => fail Problem { text: "cannot write $link_path: $why" } }
   let link = std.sys.Fs.resolve(link_path) catch { why => fail Problem { text: "cannot find $link_path: $why" } }
   let settings: Vec<str> = ["BLOOD_CPU=-mno-simd128", "BLOOD_WASM_LD=$link"]
+  // a `blood` that has already passed its work on to the version of the project says so to those it
+  // starts, and they would then not look for that version
   for entry in environment.entries_bytes() {
     let name = std.text.from_utf8_lossy(entry.key)
-    if name != "BLOOD_CPU" && name != "BLOOD_WASM_LD" { settings.push("$name=${std.text.from_utf8_lossy(entry.value)}") }
+    if name != "BLOOD_CPU" && name != "BLOOD_WASM_LD" && name != "BLOOD_TOOLCHAIN_ACTIVE" { settings.push("$name=${std.text.from_utf8_lossy(entry.value)}") }
   }
   let compiler = std.sys.command("blood")
   compiler.args = [

@@ -1,6 +1,6 @@
 Workspace {
   members: ["lib", "wasm", "build", "tool", "client", "web", "testing", "sandbox", "sandbox/server", "sandbox/serve", "examples/counter", "examples/token", "examples/pool", "examples/account", "proof", "proof/exercise", "proof/tour", "proof/town/scribe", "proof/town/worker", "proof/town/lender", "bench/cost"]
-  toolchain: "0.0.28"
+  toolchain: "0.0.30"
   grants: [
     Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
     Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }

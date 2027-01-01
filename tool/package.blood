@@ -1,13 +1,13 @@
 Package {
   name: "contract"
-  version: "0.1.0"
+  version: "0.2.0"
   entry: "contract.main"
   deps: [
     Dep { name: "stellar.build", caps: [.Env, .Fs, .Process] },
     Dep { name: "stellar.wasm" },
-    Dep { name: "stellar.values", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "values" } },
-    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "xdr" } },
-    Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.1.0", path: "tx" } },
+    Dep { name: "stellar.values", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "values" } },
+    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "xdr" } },
+    Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "tx" } },
     Dep { name: "stellar.client", caps: [.Clock] },
     Dep { name: "stellar.web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
