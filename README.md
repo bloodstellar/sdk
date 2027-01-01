@@ -38,7 +38,7 @@ The whole file is [examples/counter/main.blood](examples/counter/main.blood).
 
 ## Get started
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.28, `wasm-ld` from [LLD](https://lld.llvm.org) 23 or newer, and Rust, which builds the official contract host once for the tests.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.30, `wasm-ld` from [LLD](https://lld.llvm.org) 23 or newer, and Rust, which builds the official contract host once for the tests.
 
 ```sh
 git clone https://github.com/bloodstellar/sdk && cd sdk
@@ -69,9 +69,9 @@ The same contracts in Blood and in Rust, built with `soroban-sdk` 30.1.0 and its
 | Contract | Bytes, Blood | Rust | Lumens to put it on the ledger, Blood | Rust |
 |---|---|---|---|---|
 | counter | 498 | 726 | 1.62 | 1.79 |
-| token | 6,296 | 7,062 | 8.22 | 9.95 |
-| pool | 8,605 | 9,357 | 11.46 | 13.63 |
-| account | 5,324 | 6,681 | 5.72 | 6.81 |
+| token | 6,250 | 7,062 | 8.19 | 9.95 |
+| pool | 8,623 | 9,357 | 11.50 | 13.63 |
+| account | 5,279 | 6,681 | 5.65 | 6.81 |
 
 A call costs nearly the same in both. [Costs](https://github.com/bloodstellar/docs/blob/main/sdk/costs.md) says where the difference comes from.
 
@@ -85,6 +85,7 @@ A call costs nearly the same in both. [Costs](https://github.com/bloodstellar/do
 
 | Release | Blood | core | Stellar protocol |
 |---|---|---|---|
+| 0.2.0 | 0.0.30 | 0.2.0 | 20 to 30 |
 | 0.1.0 | 0.0.28 | 0.1.0 | 20 to 30 |
 
 Until 1.0, a new minor version may break your contracts' source, but never one that is already on a network. [Versions](https://github.com/bloodstellar/docs/blob/main/versions.md) has the rules.
