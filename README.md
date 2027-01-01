@@ -38,11 +38,10 @@ The whole file is [examples/counter/main.blood](examples/counter/main.blood).
 
 ## Get started
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.30, `wasm-ld` from [LLD](https://lld.llvm.org) 23 or newer, and Rust, which builds the official contract host once for the tests.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.30 and `wasm-ld` from [LLD](https://lld.llvm.org) 23 or newer.
 
 ```sh
 git clone https://github.com/bloodstellar/sdk && cd sdk
-export LIBRARY_PATH=$(sh tools/host.sh)
 blood test counter
 blood build contract.main -o out/contract
 out/contract build counter
@@ -55,7 +54,7 @@ out/contract build counter
 | Folder | What it does |
 |---|---|
 | `lib` | `stellar.sdk`, the library for contracts |
-| `testing` | Tests with a network in memory, on the official contract host |
+| `testing` | Tests with a network in memory |
 | `tool` | The program `contract`: builds, deploys and calls contracts, and shows what others offer |
 | `sandbox` | A network of your own on `localhost:8000`, for the official tools too |
 | `client` | Calls contracts from a program |

@@ -3,6 +3,6 @@ Package {
   version: "0.2.0"
   caps: []
   deps: [
-    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "xdr" } }
+    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "xdr" } }
   ]
 }

@@ -4,7 +4,7 @@ namespace proof
 const FOLDER: str = "out/contracts"
 
 test "the counter counts in every version" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials } {
     let wasm = stellar.build.build("counter", FOLDER)?
     let someone = stellar.sandbox.person("someone")
     for version in 20..=stellar.apply.NEWEST {
@@ -19,7 +19,7 @@ test "the counter counts in every version" {
 }
 
 test "time goes by in steps of any length, and nothing gets cheaper" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials } {
     let wasm = stellar.build.build("counter", FOLDER)?
     let someone = stellar.sandbox.person("someone")
     let s = stellar.sandbox.Sandbox.new(stellar.apply.NEWEST)?

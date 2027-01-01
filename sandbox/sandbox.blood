@@ -1,7 +1,7 @@
 namespace stellar.sandbox
 
 /// A Stellar network in memory. It closes a ledger for each thing that it is asked to do,
-/// runs contracts with the official host, and takes the prices of the public network.
+/// runs contracts as the network does, and takes the prices of the public network.
 pub struct Sandbox {
   pub ledger: stellar.apply.Ledger
   priv buckets: stellar.buckets.Buckets

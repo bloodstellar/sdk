@@ -3,7 +3,7 @@ Package {
   version: "0.2.0"
   entry: "bench.sdk.main"
   deps: [
-    Dep { name: "stellar.host", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "host" }, allow_ffi: true },
-    Dep { name: "stellar.testing", caps: [.Env, .Fs, .Process], allow_ffi: true },
+    Dep { name: "stellar.machine", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "machine" } },
+    Dep { name: "stellar.testing", caps: [.Env, .Fs, .Process] },
   ]
 }
