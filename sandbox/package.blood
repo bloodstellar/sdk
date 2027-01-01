@@ -1,6 +1,6 @@
 Package {
   name: "stellar.sandbox"
-  version: "0.2.0"
+  version: "0.3.0"
   deps: [
     Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "xdr" } },
     Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "tx" } },

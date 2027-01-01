@@ -5,7 +5,7 @@ namespace stellar.build
 pub struct Problem { pub text: str }
 
 /// The version of this library, which every contract carries in its file.
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 // enough for what a contract keeps while it runs, and small enough for one page of memory
 const STACK: str = "32768"

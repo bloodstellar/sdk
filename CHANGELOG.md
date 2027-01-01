@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2027-01-01)
 
-- Tests and the sandbox run contracts with `stellar.machine`, which is written in Blood. Rust is not needed any more, and neither are `tools/host.sh` and `LIBRARY_PATH`. Take the grant for `stellar.host` and the `allow_ffi` of `stellar.testing` out of your `package.blood`.
+For core 0.3.0, and still for Blood 0.0.30 and the versions 20 to 30 of the Stellar protocol. To move to it, change the tags in your `package.blood`, take out what is named below, and run `blood pkg update`.
+
+- Tests and the sandbox run contracts with `stellar.machine`, which is written in Blood. Rust is not needed any more, and neither are `tools/host.sh` and `LIBRARY_PATH`. In your `package.blood`, take out the grant for `stellar.host` and the `allow_ffi` of `stellar.testing`.
 
 ## 0.2.0 (2027-01-01)
 

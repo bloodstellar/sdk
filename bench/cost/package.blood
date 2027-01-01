@@ -1,6 +1,6 @@
 Package {
   name: "bench.sdk"
-  version: "0.2.0"
+  version: "0.3.0"
   entry: "bench.sdk.main"
   deps: [
     Dep { name: "stellar.machine", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "machine" } },

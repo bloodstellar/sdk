@@ -1,6 +1,6 @@
 Package {
   name: "sandbox"
-  version: "0.2.0"
+  version: "0.3.0"
   entry: "sandbox.main"
   deps: [
     Dep { name: "stellar.apply", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "apply" } },

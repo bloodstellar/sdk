@@ -84,6 +84,7 @@ A call costs nearly the same in both. [Costs](https://github.com/bloodstellar/do
 
 | Release | Blood | core | Stellar protocol |
 |---|---|---|---|
+| 0.3.0 | 0.0.30 | 0.3.0 | 20 to 30 |
 | 0.2.0 | 0.0.30 | 0.2.0 | 20 to 30 |
 | 0.1.0 | 0.0.28 | 0.1.0 | 20 to 30 |
 
