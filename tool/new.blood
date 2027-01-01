@@ -65,7 +65,6 @@ fn package_of(name: str) -> str {
           name: "stellar.testing"
           source: .Git { url: "https://github.com/bloodstellar/sdk.git", tag: "v${stellar.build.VERSION}", path: "testing" }
           caps: [.Env, .Fs, .Process]
-          allow_ffi: true
         }
       ]
       test_caps: [.Env, .Fs, .Process]
@@ -74,11 +73,6 @@ fn package_of(name: str) -> str {
           via: ["stellar.testing", "stellar.build"]
           source: .Git { url: "https://github.com/bloodstellar/sdk.git", path: "build" }
           caps: [.Env, .Fs, .Process]
-        }
-        Grant {
-          via: ["stellar.testing", "stellar.host"]
-          source: .Git { url: "https://github.com/bloodstellar/core.git", path: "host" }
-          allow_ffi: true
         }
       ]
     }

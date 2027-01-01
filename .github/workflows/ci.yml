@@ -28,11 +28,6 @@ jobs:
             sudo apt-get update && sudo apt-get install -y clang-23 lld-23
             echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
           fi
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: out/core-*
-          key: core-${{ matrix.os }}-${{ hashFiles('testing/package.blood', 'tools/host.sh') }}
-      - run: echo "LIBRARY_PATH=$(sh tools/host.sh)" >> "$GITHUB_ENV"
       - run: blood check --all-errors
       - run: blood lint
       - run: blood test --timeout=500

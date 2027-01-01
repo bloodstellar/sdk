@@ -1,12 +1,12 @@
 Package {
   name: "stellar.sandbox"
-  version: "0.2.0"
+  version: "0.3.0"
   deps: [
-    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "xdr" } },
-    Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "tx" } },
-    Dep { name: "stellar.apply", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "apply" } },
-    Dep { name: "stellar.buckets", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "buckets" } },
-    Dep { name: "stellar.values", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.2.0", path: "values" } },
+    Dep { name: "stellar.xdr", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "xdr" } },
+    Dep { name: "stellar.tx", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "tx" } },
+    Dep { name: "stellar.apply", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "apply" } },
+    Dep { name: "stellar.buckets", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "buckets" } },
+    Dep { name: "stellar.values", source: .Git { url: "https://github.com/bloodstellar/core.git", tag: "v0.3.0", path: "values" } },
   ]
   caps: []
 }

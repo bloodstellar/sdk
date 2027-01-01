@@ -12,7 +12,7 @@ fn told(value: stellar.xdr.ScVal, events: Vec<stellar.xdr.ContractEvent>) -> str
 }
 
 test "a program finds a network in the sandbox" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials } {
     let wasm = stellar.build.build("token", FOLDER)?
     let interface = stellar.wasm.read_interface(wasm)?
     let anna = stellar.sandbox.person("anna")
@@ -55,7 +55,7 @@ test "a program finds a network in the sandbox" {
 }
 
 test "a program uses an asset, and finds the code that contracts share" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials } {
     let (anna, ben) = (stellar.sandbox.person("anna"), stellar.sandbox.person("ben"))
     let (a, b) = (stellar.values.show_address(anna.address()), stellar.values.show_address(ben.address()))
     provide { std.sys.Clock.Fixed, stellar.sandbox.server.Server(stellar.apply.NEWEST) } {
@@ -130,7 +130,7 @@ fn later(question: str, answer: str) -> str needs { std.sys.Clock } {
 }
 
 test "a client tells what is wrong with the network" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Test } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Test } {
     let anna = stellar.sandbox.person("anna")
     let network = stellar.client.connect()?
     network.fund(anna.id())?

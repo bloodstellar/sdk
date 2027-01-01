@@ -31,79 +31,102 @@ Lock {
     LockedDep {
       name: "stellar.apply"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:512fb63c98782d3b0a5f684f5aea2cd17e63064f922ec0fb238b85efcc1144c4"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:790e23ad657251af3d4d5f44b50660766e8be9adf963ddf2f343750304b1613b"
       path: "apply"
       deps: ["stellar.buckets", "stellar.state", "stellar.strkey", "stellar.tx", "stellar.xdr"]
     }
     LockedDep {
       name: "stellar.buckets"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:a0591f8e9a0ecd697b335464bfa3713cbfca9bb1f69cc9391e00c17b10c15c4a"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:618112992fd67b0b4f16f66dae09f2e9fb7204a073f5238952941161262625ba"
       path: "buckets"
       deps: ["stellar.xdr"]
     }
     LockedDep {
-      name: "stellar.host"
+      name: "stellar.curves"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:ba50edbe65f2e5660a90b5b9e946079ee706d812d590687ee8fee63a974d55cd"
-      path: "host"
-      deps: ["stellar.apply", "stellar.xdr"]
-      allow_ffi: true
+      version: "0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:9e928318eff4753b2a7b438b212e28f5e2ecb0d50467d8e6e0d2dd1501136c80"
+      path: "curves"
+    }
+    LockedDep {
+      name: "stellar.engine"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:1aa9486273239e5fc62ab11782d313ac7c3d5afd66bf132456e9484019e0a603"
+      path: "engine"
+    }
+    LockedDep {
+      name: "stellar.lattice"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:db14a1fdc4bcf6b5172a28866ff05d195af2deca21d9a0a0612d642cd4d358d0"
+      path: "lattice"
+    }
+    LockedDep {
+      name: "stellar.machine"
+      url: "https://github.com/bloodstellar/core.git"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:dfcee7c9cafb311c33f3113851462215f19383966d1a120e07543c981ae85eef"
+      path: "machine"
+      deps: ["stellar.apply", "stellar.curves", "stellar.engine", "stellar.lattice", "stellar.strkey", "stellar.values", "stellar.xdr"]
     }
     LockedDep {
       name: "stellar.state"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:ed617e6ac76877393779ffc235d307690ddbec63b7321acde18c0aa4018d1a42"
+      version: "0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:f89f6dbf9af88d1b4be632ba6b80e4e37567498d19d12b87cc41617ae8968ace"
       path: "state"
       deps: ["stellar.xdr"]
     }
     LockedDep {
       name: "stellar.strkey"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:a8d511d2d27ae9d3c0e844bff03d694ff6a3c8c75817e86b72b016b1707b07e1"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:57f6e9b2c3c6f73778955c48d463aee361a32e054958065982303989179133bf"
       path: "strkey"
     }
     LockedDep {
       name: "stellar.tx"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:aec10068b8cf48d75a60d7c47d4b2e76f971271b61fe4bc7fcdc9ee1625554ed"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:a6365854dfbbd9d18331e3a4d981d39f26e4d4d3be1a043f24f24b679ba28940"
       path: "tx"
       deps: ["stellar.strkey", "stellar.xdr"]
     }
     LockedDep {
       name: "stellar.values"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:68c854e6cab7e06d5f8f6d497167580948942965aff6d37c4152e1ecc9b2b00e"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:ee63d799ace6ec97cd5b51b2264ed65d6fd51c4e239213fd96d8e711a83e7db1"
       path: "values"
       deps: ["stellar.strkey", "stellar.xdr"]
     }
     LockedDep {
       name: "stellar.xdr"
       url: "https://github.com/bloodstellar/core.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "bb9861194359e03aa13dc4997ae6f7fdcaad637c"
-      hash: "blake3:26f77827767cb7ee7c958fefefdff2b749ea330d381e5d3e2e37d4a0eff1cc9e"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "01013f882e9c19b3790be24b6e0d6a002b9d9734"
+      hash: "blake3:756cfd37d0f6e2db2dac52a1601352cc372188fe16143fccb07ec7e9e4d7480c"
       path: "xdr"
     }
     LockedDep {

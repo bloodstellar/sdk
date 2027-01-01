@@ -12,7 +12,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std
     std.sys.Stdio.eprintln("usage: sandbox [PORT [VERSION]]")
     std.sys.Process.exit(2)
   }
-  provide { stellar.host.Native, stellar.host.Hosts, stellar.host.Trials } {
+  provide { stellar.machine.Machine, stellar.machine.Trials } {
     try { run(port.to_u16(), version.to_u32())? } catch {
       stellar.sandbox.Problem { text } => stop(text),
       std.sys.IoError { .. } => stop("cannot listen on port $port"),

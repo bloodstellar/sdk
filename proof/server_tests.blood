@@ -102,7 +102,7 @@ const PAPERS: str = "status:text,txHash:text,applicationOrder:number,feeBump:fla
 const EVENT: str = "{type:text,ledger:number,ledgerClosedAt:text,contractId:text,id:text,operationIndex:number,transactionIndex:number,txHash:text,topic:[text],value:text}"
 
 test "answers have the form of those of the official server" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
     let anna = stellar.sandbox.person("anna")
     let network = stellar.client.connect()?
     network.fund(anna.id())?
@@ -160,7 +160,7 @@ test "answers have the form of those of the official server" {
 }
 
 test "what no ledger would take closes none" {
-  provide { stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+  provide { stellar.machine.Machine, stellar.machine.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
     let (anna, ben) = (stellar.sandbox.person("anna"), stellar.sandbox.person("ben"))
     let network = stellar.client.connect()?
     network.fund(anna.id())?
@@ -212,7 +212,7 @@ fn heard(params: str) -> Vec<str> needs { stellar.client.Server } fails { stella
 fn topic(value: stellar.xdr.ScVal) -> str fails { stellar.xdr.Error } { base64({ mut out => stellar.xdr.ScVal.write(value, mut out)? })? }
 
 test "events are found by contract, topic and place" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
     let wasm = stellar.build.build("token", FOLDER)?
     let interface = stellar.wasm.read_interface(wasm)?
     let anna = stellar.sandbox.person("anna")
@@ -276,7 +276,7 @@ fn open(page: str) -> str needs { stellar.client.Server } {
 }
 
 test "time goes by when someone wants it, and what is archived comes back" {
-  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
+  provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials, stellar.sandbox.server.Server(stellar.apply.NEWEST), std.sys.Clock.Fixed } {
     let anna = stellar.sandbox.person("anna")
     let network = stellar.client.connect()?
     network.fund(anna.id())?

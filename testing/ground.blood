@@ -1,6 +1,6 @@
 namespace stellar.testing
 
-/// What a test of a contract needs around it: the compiler, and the official host.
+/// What a test of a contract needs around it: the compiler, and a machine that runs contracts.
 pub service Ground {
   fn build(package: str) -> Vec<u8> fails { Problem }
 
@@ -31,7 +31,7 @@ pub service Ground {
 }
 
 pub bundle Local = {
-  std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.host.Native, stellar.host.Hosts, stellar.host.Trials, Ground.Live
+  std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, stellar.machine.Machine, stellar.machine.Trials, Ground.Live
 }
 
 // where contracts are built
@@ -68,7 +68,7 @@ pub layer Ground.Live: Ground needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
   ) -> stellar.apply.Attempt { stellar.apply.Rehearsals.rehearse(terms, header, tx, scene, keys, consent) }
 }
 
-// the host as the sandbox asks for it
+// the machine as the sandbox asks for it
 layer Below: stellar.apply.Contracts, stellar.apply.Rehearsals needs { Ground } {
   fn room() -> u64 { Ground.room() }
 
