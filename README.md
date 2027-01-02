@@ -76,7 +76,7 @@ A call costs nearly the same in both. [Costs](https://github.com/bloodstellar/do
 
 ## How it is checked
 
-- Each example has a twin in Rust. The tests make the same calls to both, planned and random ones, and compare answers, events and errors.
+- Each example has a twin in Rust. The tests make the same calls to both, planned and random ones, and compare answers, events and errors. Run `sh tools/contracts.sh` once to get the twins, then `blood test`.
 - `bench/local.sh` takes contracts through their lives with the official `stellar` program.
 - The counter, the token and the pool were deployed to testnet and used there.
 

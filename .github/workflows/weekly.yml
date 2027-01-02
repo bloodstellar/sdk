@@ -20,6 +20,7 @@ jobs:
           sed -i '' "s/toolchain: \".*\"/toolchain: \"$newest\"/" workspace.blood
           echo "Blood $newest" >> "$GITHUB_STEP_SUMMARY"
       - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
+      - run: sh tools/contracts.sh
       - run: |
           brew install lld
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"

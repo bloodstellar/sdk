@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
+      - run: sh tools/contracts.sh
       # Blood uses the LLVM of the system on Linux, and Ubuntu has one that is too old
       - name: Install LLVM 23
         run: |
