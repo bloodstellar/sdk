@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The contracts in Rust that the tests compare with are not in the repository any more in compiled form. `sh tools/contracts.sh` gets them and checks their hashes. The sources are in `bench/contracts`.
+
 ## 0.3.0 (2027-01-01)
 
 For core 0.3.0, and still for Blood 0.0.30 and the versions 20 to 30 of the Stellar protocol. To move to it, change the tags in your `package.blood`, take out what is named below, and run `blood pkg update`.
